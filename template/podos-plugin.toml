@@ -1,0 +1,22 @@
+name = "example-dns"             # [a-z][a-z0-9-]{1,30}; also the top-level command `podos example-dns`
+version = "0.1.0"                # semantic version
+description = "Example plugin: DNS records in an in-memory fake provider"
+protocols = ["0.1"]
+extension_points = ["dns"]
+capabilities = ["dns"]
+egress = []                      # hosts the plugin talks to; shown at install
+
+[resources]
+memory = "32M"
+cpus = 0.1
+
+[[config]]
+name = "api_token"               # [a-z][a-z0-9_]{0,30}
+type = "secret"
+label = "API token"
+description = "Any text: the fake provider only checks that it is set."
+required = true
+
+[[action]]
+name = "check"                   # [a-z][a-z0-9-]{0,30}, not "help"
+description = "Check that the provider answers."

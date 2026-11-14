@@ -1,0 +1,8 @@
+.git
+.gitignore
+.dockerignore
+Dockerfile
+*.test
+*.out
+*_test.go
+README.md
