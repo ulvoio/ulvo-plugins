@@ -8,6 +8,7 @@ ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum* ./
 COPY sdk ./sdk
+COPY internal ./internal
 COPY proxy-nginx/cmd ./proxy-nginx/cmd
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/proxy-nginx ./proxy-nginx/cmd/proxy-nginx
 
