@@ -7,13 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
+
+	"github.com/podos-org/podos-plugins/internal/h1"
 )
 
 // Options tune Run. The zero value is what a plugin in a container wants.
@@ -82,12 +83,12 @@ func RunWith(ctx context.Context, p Plugin, o Options) error {
 
 	s := newServer(p, client, log, red, o.BodyReadTimeout)
 	handlers, cancelHandlers := context.WithCancel(context.Background())
-	srv := &http.Server{
-		Handler:           s,
-		BaseContext:       func(net.Listener) context.Context { return handlers },
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    64 << 10,
+	srv := &h1.Server{
+		Handler:       s.handle,
+		BaseContext:   handlers,
+		HeaderTimeout: 10 * time.Second,
+		BodyTimeout:   o.BodyReadTimeout,
+		MaxBody:       MaxTableBytes,
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
@@ -98,7 +99,7 @@ func RunWith(ctx context.Context, p Plugin, o Options) error {
 		select {
 		case <-ctx.Done():
 		case err = <-serveErr:
-			if errors.Is(err, http.ErrServerClosed) {
+			if errors.Is(err, h1.ErrServerClosed) {
 				err = nil
 			}
 		}
@@ -109,7 +110,7 @@ func RunWith(ctx context.Context, p Plugin, o Options) error {
 	sctx, cancel := context.WithTimeout(context.Background(), o.ShutdownTimeout)
 	defer cancel()
 	if serr := srv.Shutdown(sctx); serr != nil {
-		_ = srv.Close()
+		srv.Close()
 	}
 	_ = os.Remove(sockPath)
 	log.Info("stopped")

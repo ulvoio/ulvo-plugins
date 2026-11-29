@@ -5,14 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
-	"net/http"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/podos-org/podos-plugins/internal/h1"
 )
 
 // Hook deadlines (protocol section 7). The core closes the connection when
@@ -81,7 +81,7 @@ func (s *server) handlerContext(ctx context.Context, id string) context.Context 
 
 // requestID returns the Podos-Request-Id header when it is safe to log and to
 // send back: at most 128 printable ASCII characters.
-func requestID(r *http.Request) string {
+func requestID(r *h1.Request) string {
 	id := r.Header.Get(HeaderRequestID)
 	if len(id) > maxIDLen {
 		return ""
@@ -94,23 +94,23 @@ func requestID(r *http.Request) string {
 	return id
 }
 
-func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	name, ok := strings.CutPrefix(r.URL.Path, HookPrefix+"/")
+func (s *server) handle(w *h1.ResponseWriter, r *h1.Request) {
+	name, ok := strings.CutPrefix(r.Path, HookPrefix+"/")
 	if !ok {
 		s.fail(w, Errorf(CodeNotFound, "unknown path"))
 		return
 	}
 	switch name {
 	case "health":
-		s.serve(w, r, name, http.MethodGet, healthDeadline, s.health)
+		s.serve(w, r, name, h1.MethodGet, healthDeadline, s.health)
 	case "config-changed":
-		s.serve(w, r, name, http.MethodPost, configChangedDeadline, s.configChanged)
+		s.serve(w, r, name, h1.MethodPost, configChangedDeadline, s.configChanged)
 	case "tick":
-		s.serve(w, r, name, http.MethodPost, tickDeadline, s.tick)
+		s.serve(w, r, name, h1.MethodPost, tickDeadline, s.tick)
 	case "proxy/apply":
 		s.serveIf(s.p.Proxy != nil, w, r, name, ApplyDeadline, s.proxyApply)
 	case "proxy/status":
-		s.serveIf2(s.p.Proxy != nil, w, r, name, http.MethodGet, StatusDeadline, s.proxyStatus)
+		s.serveIf2(s.p.Proxy != nil, w, r, name, h1.MethodGet, StatusDeadline, s.proxyStatus)
 	case "dns/present":
 		s.serveIf(s.p.DNS != nil, w, r, name, dnsDeadline, s.dnsPresent)
 	case "dns/cleanup":
@@ -130,16 +130,16 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveIf answers not_found for a hook of an extension point the plugin does
 // not implement.
-func (s *server) serveIf(implemented bool, w http.ResponseWriter, r *http.Request, name string, d time.Duration, fn hookFunc) {
+func (s *server) serveIf(implemented bool, w *h1.ResponseWriter, r *h1.Request, name string, d time.Duration, fn hookFunc) {
 	if !implemented {
 		s.fail(w, Errorf(CodeNotFound, "extension point of %s is not implemented by this plugin", name))
 		return
 	}
-	s.serve(w, r, name, http.MethodPost, d, fn)
+	s.serve(w, r, name, h1.MethodPost, d, fn)
 }
 
 // serveIf2 is serveIf for a hook with another method.
-func (s *server) serveIf2(implemented bool, w http.ResponseWriter, r *http.Request, name, method string, d time.Duration, fn hookFunc) {
+func (s *server) serveIf2(implemented bool, w *h1.ResponseWriter, r *h1.Request, name, method string, d time.Duration, fn hookFunc) {
 	if !implemented {
 		s.fail(w, Errorf(CodeNotFound, "extension point of %s is not implemented by this plugin", name))
 		return
@@ -149,8 +149,8 @@ func (s *server) serveIf2(implemented bool, w http.ResponseWriter, r *http.Reque
 
 // bodyLimit is the largest request body a hook takes: 1 MiB, and 8 MiB for
 // the proxy table.
-func bodyLimit(r *http.Request) int {
-	if r.URL.Path == HookApply {
+func bodyLimit(r *h1.Request) int {
+	if r.Path == HookApply {
 		return MaxTableBytes
 	}
 	return MaxBodyBytes
@@ -161,26 +161,20 @@ type hookFunc func(ctx context.Context, body []byte) (any, error)
 // prepare does what every hook needs before its own code: check the method,
 // build the context, read the body (at most 1 MiB), wait for readiness.
 // On failure it has answered and returns ok=false.
-func (s *server) prepare(w http.ResponseWriter, r *http.Request, method string, d time.Duration) (ctx context.Context, cancel context.CancelFunc, body []byte, ok bool) {
+func (s *server) prepare(w *h1.ResponseWriter, r *h1.Request, method string, d time.Duration) (ctx context.Context, cancel context.CancelFunc, body []byte, ok bool) {
 	if r.Method != method {
 		s.fail(w, Errorf(CodeNotFound, "unknown hook"))
 		return nil, nil, nil, false
 	}
 	ctx, cancel = context.WithTimeout(r.Context(), d)
 	ctx = s.handlerContext(ctx, requestID(r))
-	// A client that sends its body too slowly must not hold the handler.
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(s.bodyTimeout))
+	// The server has read the body already, within its body timeout.
 	limit := bodyLimit(r)
-	body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
-	if err == nil {
-		// Keep the deadline after a failed read: the server tries to drain the
-		// rest of an unread body before it answers, and must not wait for it.
-		_ = rc.SetReadDeadline(time.Time{})
-	}
-	if err == nil && len(body) > limit {
+	body = r.Body
+	var err error
+	if errors.Is(r.BodyErr, h1.ErrTooLarge) || len(body) > limit {
 		err = Errorf(CodeInvalid, "request body larger than %d MiB", limit>>20)
-	} else if err != nil {
+	} else if r.BodyErr != nil {
 		err = Errorf(CodeInvalid, "cannot read request body")
 	}
 	if err == nil {
@@ -198,7 +192,7 @@ func (s *server) prepare(w http.ResponseWriter, r *http.Request, method string, 
 	return ctx, cancel, body, true
 }
 
-func (s *server) serve(w http.ResponseWriter, r *http.Request, name, method string, d time.Duration, fn hookFunc) {
+func (s *server) serve(w *h1.ResponseWriter, r *h1.Request, name, method string, d time.Duration, fn hookFunc) {
 	ctx, cancel, body, ok := s.prepare(w, r, method, d)
 	if !ok {
 		return
@@ -213,7 +207,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request, name, method stri
 	if res == nil {
 		res = struct{}{}
 	}
-	s.writeJSON(w, http.StatusOK, res)
+	s.writeJSON(w, 200, res)
 	Logger(ctx).Debug("hook done", "hook", name, "duration_ms", time.Since(start).Milliseconds())
 }
 
@@ -247,28 +241,27 @@ func (s *server) toError(err error) *Error {
 	return &Error{Code: CodeFailed, Message: truncate(oneLine(s.red.apply(err.Error())), maxMessage)}
 }
 
-func (s *server) respondError(ctx context.Context, w http.ResponseWriter, hook string, err error) {
+func (s *server) respondError(ctx context.Context, w *h1.ResponseWriter, hook string, err error) {
 	e := s.toError(err)
 	Logger(ctx).Warn("hook failed", "hook", hook, "code", string(e.Code), "message", e.Message)
 	s.fail(w, e)
 }
 
-func (s *server) fail(w http.ResponseWriter, e *Error) {
+func (s *server) fail(w *h1.ResponseWriter, e *Error) {
 	s.writeJSON(w, e.Code.status(), e)
 }
 
-func (s *server) writeJSON(w http.ResponseWriter, status int, v any) {
+func (s *server) writeJSON(w *h1.ResponseWriter, status int, v any) {
 	b, err := json.Marshal(v)
 	if err == nil && len(b) > MaxBodyBytes {
 		err = errors.New("answer larger than 1 MiB")
 	}
 	if err != nil {
-		status = http.StatusInternalServerError
+		status = 500
 		b = []byte(`{"code":"failed","message":"the answer could not be encoded or is too large"}`)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(b)
+	w.Send(status, b)
 }
 
 // decode reads a JSON body into v. An empty body counts as {}. Unknown fields
@@ -394,13 +387,13 @@ func (s *server) sign(ctx context.Context, body []byte) (any, error) {
 }
 
 // serveAction streams an action as newline-delimited JSON (section 7.1).
-func (s *server) serveAction(w http.ResponseWriter, r *http.Request, name string) {
+func (s *server) serveAction(w *h1.ResponseWriter, r *h1.Request, name string) {
 	fn, ok := s.p.Actions[name]
 	if !ok {
 		s.fail(w, Errorf(CodeNotFound, "unknown action"))
 		return
 	}
-	ctx, cancel, body, ok := s.prepare(w, r, http.MethodPost, actionDeadline)
+	ctx, cancel, body, ok := s.prepare(w, r, h1.MethodPost, actionDeadline)
 	if !ok {
 		return
 	}
@@ -411,8 +404,8 @@ func (s *server) serveAction(w http.ResponseWriter, r *http.Request, name string
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.WriteHeader(http.StatusOK)
-	lw := &lineWriter{ctx: ctx, w: w, rc: http.NewResponseController(w), red: s.red}
+	w.Stream(200)
+	lw := &lineWriter{ctx: ctx, w: w, red: s.red}
 	_, err := safely(func() (any, error) { return nil, fn(ctx, req.Args, lw) })
 	final := actionLine{Done: true}
 	if err != nil {
@@ -428,8 +421,7 @@ func (s *server) serveAction(w http.ResponseWriter, r *http.Request, name string
 // ResponseWriter once the handler has returned.
 type lineWriter struct {
 	ctx    context.Context
-	w      http.ResponseWriter
-	rc     *http.ResponseController
+	w      *h1.ResponseWriter
 	red    *redactor
 	mu     sync.Mutex
 	err    error
@@ -470,7 +462,7 @@ func (l *lineWriter) write(v any, last bool) error {
 		_, err = l.w.Write(append(b, '\n'))
 	}
 	if err == nil {
-		err = l.rc.Flush()
+		err = l.w.Flush()
 	}
 	l.err = err
 	return err

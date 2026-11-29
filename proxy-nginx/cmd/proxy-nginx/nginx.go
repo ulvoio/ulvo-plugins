@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,20 +14,24 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/podos-org/podos-plugins/internal/h1"
 )
 
 // nginx is the child process and the way to reach its control socket.
 type nginx struct {
 	bin, dir string
 	files    []*os.File // the handed-over sockets, kept for every restart
-	hc       *http.Client
-	busy     func() // a request began (route.js said so on nginx's stderr); may be nil
+	hc       *h1.Client // the control socket; every call has its own connection
+	busy     func()     // a request began (route.js said so on nginx's stderr); may be nil
 
 	version string
 	pid     atomic.Int64 // 0 when not running
+	startMu sync.Mutex   // held from cmd.Start to the store of pid
 	since   time.Time
 	lastErr string
 	done    chan struct{} // closed when the current process has exited
@@ -37,16 +39,15 @@ type nginx struct {
 
 func newNginx(bin, dir string) *nginx {
 	sock := filepath.Join(dir, "ctl.sock")
-	return &nginx{bin: bin, dir: dir, hc: &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
-			},
-			DisableKeepAlives: true,
+	return &nginx{bin: bin, dir: dir, hc: &h1.Client{
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		},
 	}}
 }
+
+// ctlTimeout bounds one call to the control socket.
+const ctlTimeout = 10 * time.Second
 
 var versionRe = regexp.MustCompile(`nginx/([0-9][0-9A-Za-z.]*)`)
 
@@ -77,14 +78,20 @@ func (n *nginx) start() error {
 	cmd.Stdout, cmd.Stderr = pw, pw
 	setPdeathsig(cmd)
 	_ = os.Remove(filepath.Join(n.dir, "ctl.sock"))
+	// The reaper takes startMu: it must not reap a master that died before
+	// its pid was stored.
+	n.startMu.Lock()
 	err = cmd.Start()
+	if err == nil {
+		n.pid.Store(int64(cmd.Process.Pid))
+	}
+	n.startMu.Unlock()
 	_ = pw.Close()
 	if err != nil {
 		_ = pr.Close()
 		return err
 	}
 	go func() { filterKeys(pr, os.Stderr, n.busy); _ = pr.Close() }()
-	n.pid.Store(int64(cmd.Process.Pid))
 	n.since = time.Now()
 	n.done = make(chan struct{})
 	done := n.done
@@ -109,16 +116,16 @@ func (n *nginx) waitReady(d <-chan struct{}) error {
 }
 
 func (n *nginx) get(path string) ([]byte, error) {
-	resp, err := n.hc.Get("http://ctl" + path)
+	ctx, cancel := context.WithTimeout(context.Background(), ctlTimeout)
+	defer cancel()
+	resp, err := n.hc.Do(ctx, h1.MethodGet, path, nil, nil, 4<<20)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("control: %s", resp.Status)
+	if resp.Status != 200 {
+		return nil, fmt.Errorf("control: HTTP %d", resp.Status)
 	}
-	return b, nil
+	return resp.Body, nil
 }
 
 type setBody struct {
@@ -129,14 +136,18 @@ type setBody struct {
 
 func (n *nginx) post(b setBody) error {
 	buf, _ := json.Marshal(b)
-	resp, err := n.hc.Post("http://ctl/set", "application/json", bytes.NewReader(buf))
+	ctx, cancel := context.WithTimeout(context.Background(), ctlTimeout)
+	defer cancel()
+	resp, err := n.hc.Do(ctx, h1.MethodPost, "/set", [][2]string{{"Content-Type", "application/json"}}, buf, 512)
+	if errors.Is(err, h1.ErrTooLarge) {
+		// An error text over the limit: the call failed all the same.
+		return errors.New("control: error answer too large")
+	}
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("control %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+	if resp.Status != 200 {
+		return fmt.Errorf("control HTTP %d: %s", resp.Status, strings.TrimSpace(string(resp.Body)))
 	}
 	return nil
 }

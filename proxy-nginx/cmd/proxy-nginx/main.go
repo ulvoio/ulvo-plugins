@@ -113,6 +113,7 @@ func newProxy(dir, bin, module string) (*proxy, error) {
 		return p.cli
 	})
 	p.n.busy = p.rep.wake
+	startReaper(p.n)
 	go p.rep.read(pc)
 	go p.rep.pump(p.stop)
 	return p, nil
@@ -231,14 +232,21 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 
 func (p *proxy) ready() {
 	p.mu.Lock()
+	loaded := true
 	if p.want != nil && p.cli != nil {
 		p.have = newState()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		if err := p.push(ctx, p.want, p.ids, p.gen); err != nil {
+			loaded = false
 			p.lastErr = err.Error()
 			p.log.Error("table not loaded after a start", "error", err.Error())
 		}
 		cancel()
+	}
+	if loaded {
+		// nginx answers again and holds the table: the error of the exit
+		// before is over.
+		p.lastErr = ""
 	}
 	p.mu.Unlock()
 	p.readyOnce.Do(func() { close(p.firstReady) })

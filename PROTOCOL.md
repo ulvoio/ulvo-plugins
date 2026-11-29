@@ -675,7 +675,7 @@ reload is allowed only when the listeners or the global limits change.
 | `routes[].id` | string | the route's identity in request lines; never a name |
 | `routes[].host`, `routes[].path` | string | host and path prefix; the longest prefix wins |
 | `routes[].backends[]` | `{addr, weight}` | ready replicas, `host:port` |
-| `routes[].to_daemon` | string | `""`, or `server`, `registry`, `acme`, `notice`, `static`: no backends, the request goes to `daemon_backend` |
+| `routes[].to_daemon` | string | `""`, or `server`, `registry`, `acme`, `notice`: no backends, the request goes to `daemon_backend` |
 | `routes[].plain_only` | bool | served on port 80 only |
 | `routes[].max_body_bytes` | number | body limit; over it the answer is 413 |
 | `routes[].response_timeout_seconds` | number | wait for the backend's response |

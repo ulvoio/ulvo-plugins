@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/podos-org/podos-plugins/internal/h1"
 )
 
 // defaultCallTimeout bounds a Client call whose context has no earlier
@@ -29,27 +30,18 @@ func validKey(s string) bool { return keyPattern.MatchString(s) }
 // use. When the context of a call carries a request id (inside a hook
 // handler it does), the call sends it back in Podos-Request-Id.
 type Client struct {
-	hc      *http.Client
+	h1      *h1.Client
 	timeout time.Duration
 	red     *redactor
 }
 
 // newClient returns a Client for the Unix socket at path.
 func newClient(socketPath string) *Client {
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &Client{
+		h1: &h1.Client{Dial: func(ctx context.Context) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socketPath)
-		},
-		MaxIdleConns:          2,
-		IdleConnTimeout:       30 * time.Second,
-		ResponseHeaderTimeout: defaultCallTimeout,
-	}
-	return &Client{
-		hc: &http.Client{
-			Transport:     tr,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		}},
 		timeout: defaultCallTimeout,
 		red:     &redactor{},
 	}
@@ -63,13 +55,14 @@ func coreClient(dir string) *Client { return newClient(filepath.Join(dir, CoreSo
 // handler use ClientFrom(ctx). Close it when done.
 func ClientFor(dir string) *Client { return coreClient(dir) }
 
-// Close releases idle connections.
-func (c *Client) Close() { c.hc.CloseIdleConnections() }
+// Close releases the Client. It keeps no connection between calls, so there
+// is nothing to release; the method stays for callers that defer it.
+func (c *Client) Close() {}
 
 // hello performs the handshake (section 4). The runtime calls it once.
 func (c *Client) hello(ctx context.Context, req HelloRequest) (HelloResponse, error) {
 	var out HelloResponse
-	err := c.do(ctx, http.MethodPost, "/hello", req, &out)
+	err := c.do(ctx, h1.MethodPost, "/hello", req, &out)
 	c.red.learn(out.Config)
 	return out, err
 }
@@ -78,13 +71,13 @@ func (c *Client) hello(ctx context.Context, req HelloRequest) (HelloResponse, er
 // configured secret values and is cut to one line of at most 200 characters.
 func (c *Client) SetStatus(ctx context.Context, state, message string) error {
 	message = truncate(oneLine(c.red.apply(message)), MaxStatusMessage)
-	return c.do(ctx, http.MethodPut, "/status", Status{State: state, Message: message}, nil)
+	return c.do(ctx, h1.MethodPut, "/status", Status{State: state, Message: message}, nil)
 }
 
 // Config reads the configuration again (GET /config).
 func (c *Client) Config(ctx context.Context) (ConfigResponse, error) {
 	var out ConfigResponse
-	err := c.do(ctx, http.MethodGet, "/config", nil, &out)
+	err := c.do(ctx, h1.MethodGet, "/config", nil, &out)
 	c.red.learn(out.Config)
 	return out, err
 }
@@ -92,18 +85,18 @@ func (c *Client) Config(ctx context.Context) (ConfigResponse, error) {
 // Domains lists the domains of all deployed services (GET /domains).
 func (c *Client) Domains(ctx context.Context) ([]Domain, error) {
 	var out DomainsResponse
-	err := c.do(ctx, http.MethodGet, "/domains", nil, &out)
+	err := c.do(ctx, h1.MethodGet, "/domains", nil, &out)
 	return out.Domains, err
 }
 
 // PutIngressPolicy sets the plugin's ingress policy (PUT /ingress-policy).
 func (c *Client) PutIngressPolicy(ctx context.Context, p IngressPolicy) error {
-	return c.do(ctx, http.MethodPut, "/ingress-policy", p, nil)
+	return c.do(ctx, h1.MethodPut, "/ingress-policy", p, nil)
 }
 
 // DeleteIngressPolicy removes the plugin's ingress policy.
 func (c *Client) DeleteIngressPolicy(ctx context.Context) error {
-	return c.do(ctx, http.MethodDelete, "/ingress-policy", nil, nil)
+	return c.do(ctx, h1.MethodDelete, "/ingress-policy", nil, nil)
 }
 
 // NewClientCertificate asks for a client certificate from the Podos internal
@@ -111,7 +104,7 @@ func (c *Client) DeleteIngressPolicy(ctx context.Context) error {
 // it.
 func (c *Client) NewClientCertificate(ctx context.Context, req ClientCertificateRequest) (ClientCertificate, error) {
 	var out ClientCertificate
-	err := c.do(ctx, http.MethodPost, "/client-certificates", req, &out)
+	err := c.do(ctx, h1.MethodPost, "/client-certificates", req, &out)
 	return out, err
 }
 
@@ -120,7 +113,7 @@ func (c *Client) PutFirewallSources(ctx context.Context, name string, s Firewall
 	if !validKey(name) {
 		return Errorf(CodeInvalid, "invalid firewall set name")
 	}
-	return c.do(ctx, http.MethodPut, "/firewall-sources/"+name, s, nil)
+	return c.do(ctx, h1.MethodPut, "/firewall-sources/"+url.PathEscape(name), s, nil)
 }
 
 // DeleteFirewallSources removes a named set.
@@ -128,7 +121,7 @@ func (c *Client) DeleteFirewallSources(ctx context.Context, name string) error {
 	if !validKey(name) {
 		return Errorf(CodeInvalid, "invalid firewall set name")
 	}
-	return c.do(ctx, http.MethodDelete, "/firewall-sources/"+name, nil, nil)
+	return c.do(ctx, h1.MethodDelete, "/firewall-sources/"+url.PathEscape(name), nil, nil)
 }
 
 // GetState returns the JSON value stored under key; not_found when absent.
@@ -137,7 +130,7 @@ func (c *Client) GetState(ctx context.Context, key string) (json.RawMessage, err
 		return nil, Errorf(CodeInvalid, "invalid state key")
 	}
 	var out json.RawMessage
-	if err := c.do(ctx, http.MethodGet, "/state/"+key, nil, &out); err != nil {
+	if err := c.do(ctx, h1.MethodGet, "/state/"+url.PathEscape(key), nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -148,7 +141,7 @@ func (c *Client) PutState(ctx context.Context, key string, value any) error {
 	if !validKey(key) {
 		return Errorf(CodeInvalid, "invalid state key")
 	}
-	return c.do(ctx, http.MethodPut, "/state/"+key, value, nil)
+	return c.do(ctx, h1.MethodPut, "/state/"+url.PathEscape(key), value, nil)
 }
 
 // DeleteState removes key.
@@ -156,13 +149,13 @@ func (c *Client) DeleteState(ctx context.Context, key string) error {
 	if !validKey(key) {
 		return Errorf(CodeInvalid, "invalid state key")
 	}
-	return c.do(ctx, http.MethodDelete, "/state/"+key, nil, nil)
+	return c.do(ctx, h1.MethodDelete, "/state/"+url.PathEscape(key), nil, nil)
 }
 
 // ListState lists the keys of the key-value store.
 func (c *Client) ListState(ctx context.Context) ([]string, error) {
 	var out stateKeys
-	err := c.do(ctx, http.MethodGet, "/state", nil, &out)
+	err := c.do(ctx, h1.MethodGet, "/state", nil, &out)
 	return out.Keys, err
 }
 
@@ -182,40 +175,29 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 // doBody is do with a body that is already encoded (nil: no body).
 func (c *Client) doBody(ctx context.Context, method, path, contentType string, raw []byte, out any) error {
-	var body io.Reader
-	if raw != nil {
-		if len(raw) > MaxBodyBytes {
-			return Errorf(CodeInvalid, "request body larger than 1 MiB")
-		}
-		body = bytes.NewReader(raw)
+	if raw != nil && len(raw) > MaxBodyBytes {
+		return Errorf(CodeInvalid, "request body larger than 1 MiB")
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, "http://core"+PluginAPIPrefix+path, body)
-	if err != nil {
-		return fmt.Errorf("sdk: build request: %w", err)
-	}
+	hdr := [][2]string{{"Accept", "application/json"}}
 	if raw != nil {
-		req.Header.Set("Content-Type", contentType)
+		hdr = append(hdr, [2]string{"Content-Type", contentType})
 	}
-	req.Header.Set("Accept", "application/json")
 	if id := RequestID(ctx); id != "" {
-		req.Header.Set(HeaderRequestID, id)
+		hdr = append(hdr, [2]string{HeaderRequestID, id})
 	}
-	resp, err := c.hc.Do(req)
+	target := PluginAPIPrefix + path
+	resp, err := c.h1.Do(ctx, method, target, hdr, raw, MaxBodyBytes)
 	if err != nil {
-		return fmt.Errorf("sdk: %s %s: %w", method, PluginAPIPrefix+path, err)
+		if errors.Is(err, h1.ErrTooLarge) {
+			return errors.New("sdk: answer larger than 1 MiB")
+		}
+		return fmt.Errorf("sdk: %s %s: %w", method, target, err)
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes+1))
-	if err != nil {
-		return fmt.Errorf("sdk: read answer: %w", err)
-	}
-	if len(data) > MaxBodyBytes {
-		return errors.New("sdk: answer larger than 1 MiB")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return decodeError(resp.StatusCode, data)
+	data := resp.Body
+	if resp.Status < 200 || resp.Status > 299 {
+		return decodeError(resp.Status, data)
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {

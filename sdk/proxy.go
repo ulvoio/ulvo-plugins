@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/podos-org/podos-plugins/internal/h1"
 )
 
 // Protocol and names.
@@ -57,7 +58,6 @@ const (
 	DaemonRegistry = "registry"
 	DaemonACME     = "acme"
 	DaemonNotice   = "notice"
-	DaemonStatic   = "static" // round 15a only: static sites, until their container exists
 )
 
 // Values of Route.SecurityHeaders.
@@ -312,7 +312,7 @@ func (c *Client) ProxyCertificate(ctx context.Context, id string) (ProxyCertific
 		return ProxyCertificate{}, Errorf(CodeInvalid, "invalid certificate id")
 	}
 	var out ProxyCertificate
-	err := c.do(ctx, http.MethodGet, strings.TrimPrefix(PathCertificates, PluginAPIPrefix)+id, nil, &out)
+	err := c.do(ctx, h1.MethodGet, strings.TrimPrefix(PathCertificates, PluginAPIPrefix)+id, nil, &out)
 	return out, err
 }
 
@@ -325,7 +325,7 @@ func (c *Client) ProxyRequests(ctx context.Context, lines []ProxyLine) error {
 		if len(chunk) == 0 {
 			return nil
 		}
-		err := c.doBody(ctx, http.MethodPost, strings.TrimPrefix(PathRequests, PluginAPIPrefix), "application/x-ndjson", chunk, nil)
+		err := c.doBody(ctx, h1.MethodPost, strings.TrimPrefix(PathRequests, PluginAPIPrefix), "application/x-ndjson", chunk, nil)
 		chunk = chunk[:0]
 		return err
 	}

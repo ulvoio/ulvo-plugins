@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 )
 
@@ -23,26 +22,38 @@ const (
 	CodeFailed             Code = "failed"
 )
 
+// The HTTP statuses of the protocol's error codes.
+const (
+	statusBadRequest      = 400
+	statusForbidden       = 403
+	statusNotFound        = 404
+	statusConflict        = 409
+	statusUnprocessable   = 422
+	statusUpgradeRequired = 426
+	statusInternal        = 500
+	statusUnavailable     = 503
+)
+
 // status returns the HTTP status that goes with the code. An unknown code
 // is a permanent failure (500).
 func (c Code) status() int {
 	switch c {
 	case CodeInvalid:
-		return http.StatusBadRequest
+		return statusBadRequest
 	case CodeCapabilityDenied:
-		return http.StatusForbidden
+		return statusForbidden
 	case CodeNotFound:
-		return http.StatusNotFound
+		return statusNotFound
 	case CodeConflict:
-		return http.StatusConflict
+		return statusConflict
 	case CodeNotApplicable:
-		return http.StatusUnprocessableEntity
+		return statusUnprocessable
 	case CodeUnsupportedVersion:
-		return http.StatusUpgradeRequired
+		return statusUpgradeRequired
 	case CodeUnavailable:
-		return http.StatusServiceUnavailable
+		return statusUnavailable
 	}
-	return http.StatusInternalServerError
+	return statusInternal
 }
 
 // known reports whether c is one of the codes of the protocol.
@@ -58,17 +69,17 @@ func (c Code) known() bool {
 // codeFromStatus is the fallback when an answer has no usable error body.
 func codeFromStatus(status int) Code {
 	switch status {
-	case http.StatusForbidden:
+	case statusForbidden:
 		return CodeCapabilityDenied
-	case http.StatusNotFound:
+	case statusNotFound:
 		return CodeNotFound
-	case http.StatusConflict:
+	case statusConflict:
 		return CodeConflict
-	case http.StatusUnprocessableEntity:
+	case statusUnprocessable:
 		return CodeNotApplicable
-	case http.StatusUpgradeRequired:
+	case statusUpgradeRequired:
 		return CodeUnsupportedVersion
-	case http.StatusServiceUnavailable:
+	case statusUnavailable:
 		return CodeUnavailable
 	}
 	if status >= 400 && status < 500 {
