@@ -3,7 +3,7 @@
 #     --opt filename=Dockerfile --output type=oci,dest=proxy-nginx.oci.tar
 # Both base images are pinned by digest; proxy-nginx/UPSTREAM names the nginx one.
 
-FROM golang:1.26.0@sha256:fb612b7831d53a89cbc0aaa7855b69ad7b0caf603715860cf538df854d047b84 AS build
+FROM golang:1.26.11@sha256:6e59e17a20f13c102e49d82dffab66d41cffe6c266b225d82794328aea859ab5 AS build
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum* ./

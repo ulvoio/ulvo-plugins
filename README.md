@@ -30,7 +30,7 @@ one. Plugins and SDK are versioned together for now.
 
    ```text
    go mod init example.com/my-plugin
-   go mod edit -go=1.26.0     # the Dockerfile's Go image is 1.26.0
+   go mod edit -go=1.26.0     # not newer than the Dockerfile's Go image (1.26.11)
    go mod edit -require=github.com/podos-org/podos-plugins@v0.0.0 \
                -replace=github.com/podos-org/podos-plugins=/path/to/podos-plugins
    go mod tidy
