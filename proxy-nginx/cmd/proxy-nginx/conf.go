@@ -1,0 +1,244 @@
+package main
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/podos-org/podos-plugins/sdk"
+)
+
+// Tiers of the two limits nginx cannot take from a variable: the route's
+// value is rounded UP to the next tier and the request is sent to the
+// location of that tier (route.js has the same lists).
+var (
+	bodyTiers = []int64{1 << 20, 32 << 20, 1 << 30, 16 << 30, 0} // 0: no limit
+	timeTiers = []int{5, 15, 60, 300, 3600}
+)
+
+const maxAttempts = 5
+
+var headerName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+
+// ours are headers the configuration sets itself; a strip line for them would
+// collide with the set line.
+var ours = map[string]bool{
+	"host": true, "x-forwarded-for": true, "x-forwarded-proto": true, "x-forwarded-host": true,
+	"x-request-id": true, "upgrade": true, "connection": true,
+	"podos-route": true, "podos-client": true, "podos-scheme": true, "podos-request-id": true,
+}
+
+// listenSpec is one handed-over socket as nginx must name it in `listen`.
+type listenSpec struct {
+	Addr netip.AddrPort
+	TLS  bool
+}
+
+type confParams struct {
+	Dir, Module string
+	Listeners   []listenSpec // http first, then https
+	Limits      sdk.ProxyLimits
+	Strip       []string
+}
+
+// confFor validates the parts of a table that enter the configuration text
+// and returns the parameters; every value that is written is checked here.
+func confFor(dir, module string, ls []listenSpec, t sdk.ProxyTable) (confParams, error) {
+	l := t.Limits
+	if l.HeaderBytes < 4096 || l.HeaderBytes > 1<<20 || l.HeaderTimeoutSeconds < 1 || l.IdleTimeoutSeconds < 1 ||
+		l.BodyIdleTimeoutSeconds < 1 || l.DialTimeoutSeconds < 1 || l.HTTP2MaxStreams < 1 || l.HTTP2MaxStreams > 1024 {
+		return confParams{}, fmt.Errorf("limits are out of range")
+	}
+	l.DialAttempts = min(max(l.DialAttempts, 1), maxAttempts)
+	var strip []string
+	for _, n := range t.StripHeaders {
+		n = strings.ToLower(n)
+		if !headerName.MatchString(n) {
+			return confParams{}, fmt.Errorf("strip_headers: %q is not a header name", n)
+		}
+		if !ours[n] && !strings.HasPrefix(n, "podos-") && !slices.Contains(strip, n) {
+			strip = append(strip, n)
+		}
+	}
+	slices.Sort(strip)
+	return confParams{Dir: dir, Module: module, Listeners: ls, Limits: l, Strip: strip}, nil
+}
+
+func (c confParams) listen(s listenSpec, first bool) string {
+	a := s.Addr.String()
+	tail := ""
+	if s.TLS {
+		tail += " ssl"
+	}
+	if first {
+		tail += " default_server"
+		if s.Addr.Addr().Is6() && s.Addr.Addr().IsUnspecified() {
+			tail += " ipv6only=off"
+		}
+	}
+	return "listen " + a + tail + ";"
+}
+
+// proxyCommon is repeated in every location that proxies: proxy_set_header and
+// add_header at one level replace all inherited ones.
+func (c confParams) proxyCommon() string {
+	var b strings.Builder
+	b.WriteString(`
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $client;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $conn_up;
+    proxy_set_header Podos-Route $dkey;
+    proxy_set_header Podos-Client $pd_client;
+    proxy_set_header Podos-Scheme $pd_scheme;
+    proxy_set_header Podos-Request-Id $pd_rid;
+`)
+	for _, n := range c.Strip {
+		fmt.Fprintf(&b, "    proxy_set_header %s \"\";\n", n)
+	}
+	b.WriteString(`    proxy_hide_header Server;
+    proxy_hide_header X-Powered-By;
+    add_header Strict-Transport-Security $o_hsts always;
+    add_header X-Content-Type-Options $o_xcto always;
+    add_header X-Frame-Options $o_xfo always;
+    add_header Referrer-Policy $o_ref always;
+    add_header Cross-Origin-Opener-Policy $o_coop always;
+    add_header Permissions-Policy $o_perm always;
+`)
+	return b.String()
+}
+
+const errorPages = `    error_page 400 /.podos-act/400;
+    error_page 413 /.podos-act/413;
+    error_page 414 /.podos-act/414;
+    error_page 431 /.podos-act/431;
+    error_page 500 /.podos-act/500;
+    error_page 503 /.podos-act/503;
+`
+
+const errorPagesDial = `    error_page 502 /.podos-act/502;
+    error_page 504 /.podos-act/504;
+`
+
+const front = `
+    if ($bad_upgrade) { rewrite ^ /.podos-act/400 last; }
+    set $x $decide;
+    if ($act = proxy) { rewrite ^ /.podos-tier/$tier last; }
+    rewrite ^ /.podos-act/$act last;
+`
+
+// actions are the answers that need no backend.
+var actions = []struct {
+	name string
+	code int
+	text string
+}{
+	{"400", 400, "bad request"}, {"404", 404, "unknown host"}, {"413", 413, "request too large"},
+	{"421", 421, "misdirected request"}, {"431", 431, "too many headers"}, {"414", 414, "request too long"}, {"500", 500, "internal error"}, {"502", 502, "bad gateway"}, {"504", 504, "gateway timeout"}, {"503", 503, "service unavailable"},
+}
+
+// text returns the whole nginx.conf. It is generated from checked values
+// only; nothing in it comes from a visitor.
+func (c confParams) text() string {
+	l := c.Limits
+	att := l.DialAttempts
+	var b strings.Builder
+	w := func(f string, a ...any) { fmt.Fprintf(&b, f, a...) }
+	w("daemon off;\nworker_processes 1;\npid %s/nginx.pid;\nerror_log stderr warn;\nworker_shutdown_timeout 1h;\n", c.Dir)
+	w("load_module %s;\nevents { worker_connections 8192; }\nhttp {\n", c.Module)
+	w("  server_tokens off;\n  default_type text/plain;\n  sendfile off;\n  ignore_invalid_headers on;\n  underscores_in_headers off;\n")
+	w("  client_body_temp_path %[1]s/tmp/cb; proxy_temp_path %[1]s/tmp/pt; fastcgi_temp_path %[1]s/tmp/fc; uwsgi_temp_path %[1]s/tmp/uw; scgi_temp_path %[1]s/tmp/sc;\n", c.Dir)
+	w("  client_header_buffer_size 4k;\n  large_client_header_buffers 4 %dk;\n", max(l.HeaderBytes/4096, 1)*1)
+	w("  client_header_timeout %ds;\n  client_body_timeout %ds;\n  send_timeout %ds;\n  keepalive_timeout %ds;\n  keepalive_requests 1000;\n",
+		l.HeaderTimeoutSeconds, l.BodyIdleTimeoutSeconds, l.BodyIdleTimeoutSeconds, l.IdleTimeoutSeconds)
+	w("  http2_max_concurrent_streams %d;\n  proxy_connect_timeout %ds;\n  proxy_send_timeout %ds;\n", l.HTTP2MaxStreams, l.DialTimeoutSeconds, l.BodyIdleTimeoutSeconds)
+	w("  proxy_http_version 1.1;\n  proxy_request_buffering off;\n  proxy_max_temp_file_size 0;\n  proxy_next_upstream off;\n  proxy_intercept_errors off;\n")
+	w("  ssl_protocols TLSv1.2 TLSv1.3;\n  ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;\n")
+	w("  ssl_prefer_server_ciphers off;\n  ssl_session_tickets off;\n  ssl_certificate_cache max=1000 inactive=10m valid=1m;\n")
+	w("  js_import d from %s/route.js;\n", c.Dir)
+	w("  js_shared_dict_zone zone=routes:8m type=string;\n  js_shared_dict_zone zone=hosts:1m type=string;\n  js_shared_dict_zone zone=certs:8m type=string;\n")
+	w("  js_shared_dict_zone zone=cnt:1m type=number;\n  js_shared_dict_zone zone=inflight:1m type=number;\n")
+	w("  js_set $decide d.decide;\n  js_set $inc d.inc;\n  js_set $dec d.dec;\n  js_set $cert d.cert;\n  js_set $key d.key;\n")
+	for i := 0; i < att; i++ {
+		w("  js_set $b%[1]d d.p%[1]d;\n", i)
+	}
+	w("  js_var $act;\n  js_var $rid;\n  js_var $dkey;\n  js_var $bks;\n  js_var $shm;\n  js_var $hsts;\n  js_var $tier;\n  js_var $infl;\n")
+	w(`  map $remote_addr $client { ~^::ffff:(?<v4>[0-9.]+)$ $v4; default $remote_addr; }
+  map $http_upgrade $bad_upgrade { default 1; "" 0; ~*^websocket$ 0; }
+  map $http_upgrade $conn_up { default ""; ~*^websocket$ upgrade; }
+  map $dkey $pd_client { "" ""; default $client; }
+  map $dkey $pd_scheme { "" ""; default $scheme; }
+  map $dkey $pd_rid { "" ""; default $request_id; }
+  map "$upstream_connect_time:$upstream_status" $stop { volatile; default 0; "~^[^:]*[0-9][^:]*:.*504$" 504; "~^[^:]*[0-9][^:]*:" 502; }
+  map "$shm:$upstream_http_x_frame_options" $o_xfo { default ""; "~^d:$" SAMEORIGIN; "~^s:$" DENY; }
+  map "$shm:$upstream_http_x_content_type_options" $o_xcto { default ""; "~^[ds]:$" nosniff; }
+  map "$shm:$upstream_http_referrer_policy" $o_ref { default ""; "~^[ds]:$" strict-origin-when-cross-origin; }
+  map "$hsts:$shm:$upstream_http_strict_transport_security" $o_hsts { default ""; "~^1:d:$" "max-age=31536000"; "~^1:s:$" "max-age=31536000; includeSubDomains"; }
+  map "$shm:$upstream_http_cross_origin_opener_policy" $o_coop { default ""; "~^s:$" same-origin; }
+  map "$shm:$upstream_http_permissions_policy" $o_perm { default ""; "~^s:$" "camera=(), microphone=(), geolocation=(), payment=()"; }
+`)
+	w(`  log_format podos escape=json '{"t":$msec,"id":"$rid","m":"$request_method","h":"$host","p":"$request_uri","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"c":"$client","b":"$upstream_addr","r":"$request_id","z":"$dec"}';
+  access_log syslog:server=unix:%s/log.sock,nohostname,tag=p podos;
+`, c.Dir)
+	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
+	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n  }\n")
+	var httpL, httpsL *listenSpec
+	for i := range c.Listeners {
+		if c.Listeners[i].TLS {
+			httpsL = &c.Listeners[i]
+		} else {
+			httpL = &c.Listeners[i]
+		}
+	}
+	locs := c.locations()
+	w("  server {\n    %s\n    server_name _;\n%s%s%s  }\n", c.listen(*httpL, true), errorPages, errorPagesDial, locs)
+	w("  server { %s ssl_reject_handshake on; }\n", c.listen(*httpsL, true))
+	w("  server {\n    %s\n    http2 on;\n    server_name ~^.+$;\n    ssl_certificate data:$cert;\n    ssl_certificate_key data:$key;\n%s%s%s  }\n",
+		c.listen(*httpsL, false), errorPages, errorPagesDial, locs)
+	w("}\n")
+	return b.String()
+}
+
+// locations are the answers without a backend and the tier locations; each
+// public server has its own copy (a location cannot be shared by servers).
+func (c confParams) locations() string {
+	att := c.Limits.DialAttempts
+	var tb strings.Builder
+	tw := func(f string, a ...any) { fmt.Fprintf(&tb, f, a...) }
+	for _, a := range actions {
+		tw("    location = /.podos-act/%s { return %d \"%s\\n\"; }\n", a.name, a.code, a.text)
+	}
+	tw("    location = /.podos-act/308 { return 308 https://$host$request_uri; }\n")
+	// The decision is made in this location only: an error_page redirect of a
+	// refused request goes to an exact location above and never routes.
+	tw("    location / {%s    }\n", front)
+	common := c.proxyCommon()
+	for ti, ts := range timeTiers {
+		for k := 1; k < att; k++ {
+			tw("    location @n%d_%d {\n      proxy_read_timeout %ds;\n", ti, k, ts)
+			tw("      if ($stop = 504) { return 504 \"gateway timeout\\n\"; }\n      if ($stop = 502) { return 502 \"bad gateway\\n\"; }\n")
+			tw("      if ($b%d = \"\") { return 502 \"bad gateway\\n\"; }\n%s%s", k, common, errorPages)
+			if k+1 < att {
+				tw("      error_page 502 504 = @n%d_%d;\n", ti, k+1)
+			} else {
+				tw("%s", errorPagesDial)
+			}
+			tw("      proxy_pass http://$b%d$request_uri;\n    }\n", k)
+		}
+		for bi, bs := range bodyTiers {
+			tw("    location = /.podos-tier/%d_%d {\n      if ($act != proxy) { return 404 \"unknown host\\n\"; }\n      client_max_body_size %d;\n      proxy_read_timeout %ds;\n      set $x $inc;\n%s%s", bi, ti, bs, ts, common, errorPages)
+			if att > 1 {
+				tw("      error_page 502 504 = @n%d_1;\n", ti)
+			} else {
+				tw("%s", errorPagesDial)
+			}
+			tw("      proxy_pass http://$b0$request_uri;\n    }\n")
+		}
+	}
+	return tb.String()
+}

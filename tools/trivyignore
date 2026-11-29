@@ -1,0 +1,4 @@
+# Findings that the scan must not fail on, one CVE id per line, each with a
+# reason and an expiry (Trivy ignores the entry after "exp:"). Empty on purpose:
+# a finding is fixed by the next upstream image, not hidden.
+# Example:  CVE-2099-0001 exp:2027-01-31

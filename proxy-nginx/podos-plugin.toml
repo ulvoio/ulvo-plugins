@@ -1,0 +1,13 @@
+kind = "proxy"
+name = "proxy-nginx"
+version = "0.1.0"
+description = "nginx as the public proxy of the server (njs routing, no reload)"
+protocols = ["0.2"]
+extension_points = ["proxy"]
+capabilities = ["proxy"]
+egress = []
+
+[proxy]
+software = "nginx"
+software_version = "1.30.8"
+features = []

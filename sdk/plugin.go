@@ -59,6 +59,8 @@ type Plugin struct {
 
 	DNS          DNSProvider
 	Certificates CertificateProvider
+	// Proxy implements the proxy extension point (protocol 0.2).
+	Proxy ProxyProvider
 
 	// ConfigChanged applies a configuration. The runtime calls it once with
 	// the configuration of the hello answer before any hook is served, then
@@ -84,9 +86,15 @@ var (
 func (p Plugin) effective() Plugin {
 	if len(p.Protocols) == 0 {
 		p.Protocols = []string{ProtocolVersion}
+		if p.Proxy != nil {
+			p.Protocols = []string{ProxyProtocol}
+		}
 	}
 	if p.ExtensionPoints == nil {
 		p.ExtensionPoints = []string{}
+		if p.Proxy != nil {
+			p.ExtensionPoints = append(p.ExtensionPoints, ExtProxy)
+		}
 		if p.DNS != nil {
 			p.ExtensionPoints = append(p.ExtensionPoints, ExtDNS)
 		}
@@ -120,6 +128,10 @@ func (p Plugin) validate() error {
 			if p.Certificates == nil {
 				return errors.New(`sdk: extension point "certificates" is listed but Certificates is not set`)
 			}
+		case ExtProxy:
+			if p.Proxy == nil {
+				return errors.New(`sdk: extension point "proxy" is listed but Proxy is not set`)
+			}
 		case ExtIngressPolicy, ExtFirewallSources: // publish-only: no hooks
 		default:
 			return fmt.Errorf("sdk: unknown extension point %q", ep)
@@ -130,6 +142,9 @@ func (p Plugin) validate() error {
 	}
 	if p.Certificates != nil && !slices.Contains(p.ExtensionPoints, ExtCertificates) {
 		return errors.New(`sdk: Certificates is set but extension point "certificates" is not listed`)
+	}
+	if p.Proxy != nil && !slices.Contains(p.ExtensionPoints, ExtProxy) {
+		return errors.New(`sdk: Proxy is set but extension point "proxy" is not listed`)
 	}
 	for name, fn := range p.Actions {
 		if !actionPattern.MatchString(name) || name == "help" {

@@ -1,11 +1,12 @@
-> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.1.
+> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.2.
 
-# Podos plugin protocol, version 0.1
+# Podos plugin protocol, version 0.2
 
-Status: confirmed by the owner with ADR 0009 (accepted 2026-11-14); plugin
-work may start against it. Unstable: until protocol
-1.0 any version may break the previous one. A copy of this file goes into
-`podos-org/podos-plugins` with the SDK (step P1); this file is the source.
+Status: unstable. Until protocol 1.0 any version may break the previous
+one. Version 0.1 is the protocol of provider plugins (sections 1 to 12);
+version 0.2 adds the extension point `proxy` and the plugin kind `proxy`
+(sections 13 to 16). A plugin that implements only providers keeps
+speaking 0.1; a plugin that implements `proxy` speaks 0.2.
 
 The words "must" and "may" are requirements on a plugin or on the core.
 
@@ -276,6 +277,8 @@ when the capability of the same name is granted.
 | `POST /dns/cleanup` | `dns` | 60 s |
 | `POST /dns/converge` | `dns` | 120 s |
 | `POST /certificates/sign` | `certificates` | 60 s |
+| `POST /proxy/apply` | `proxy` | 30 s (section 13) |
+| `GET /proxy/status` | `proxy` | 5 s (section 13) |
 
 ### 7.1 General hooks
 
@@ -388,12 +391,14 @@ These have no hooks of their own. The plugin publishes with the plugin API
 | `ingress-policy` | `PUT`/`DELETE /ingress-policy`, `POST /client-certificates`. |
 | `firewall-sources` | `PUT`/`DELETE /firewall-sources/NAME`. |
 | `domains-read` | `GET /domains`. |
+| `proxy` | The `proxy` hooks, `GET /proxy/certificates/ID` and `POST /proxy/requests` (section 13). Only a plugin of kind `proxy`. |
 
 Capabilities apply to the whole server in version 0.
 
 ## 9. Manifest: `/podos-plugin.toml`
 
 ```toml
+kind = "provider"                # "provider" (the default) or "proxy" (section 13)
 name = "cloudflare"              # [a-z][a-z0-9-]{1,30}
 version = "0.1.0"                # semantic version
 description = "DNS, certificates and edge protection through Cloudflare"
@@ -562,3 +567,277 @@ on `unsupported_version`; every hook is safe to repeat with the same
 stops the work; `dns/present` keeps a second value of the same name;
 `dns/converge` leaves unmarked records alone; no secret from the
 configuration appears in the log or in an error `message`.
+
+## 13. The kind `proxy` (protocol 0.2)
+
+A proxy plugin is the public front door of the server: it takes the
+connections on ports 80 and 443 and forwards requests to services. Its
+manifest has `kind = "proxy"`, `extension_points = ["proxy"]` and
+`protocols = ["0.2"]`; in `hello` it sends `protocols: ["0.2"]` and
+`extension_points: ["proxy"]`, and the answer grants `capabilities:
+["proxy"]` with `config: {}`. Which proxy software may run, with which
+limits, comes from the core's own table of known proxies, never from the
+manifest or from `hello`.
+
+```toml
+kind = "proxy"
+name = "proxy-nginx"
+version = "0.1.0"
+protocols = ["0.2"]
+extension_points = ["proxy"]
+capabilities = ["proxy"]
+
+[proxy]
+software = "nginx"              # shown to the user
+software_version = "1.30.0"
+features = []                   # optional features; none in the first rounds
+```
+
+### 13.1 The container, as it differs from section 2
+
+| | Provider plugin (section 2) | Proxy plugin |
+|---|---|---|
+| Network | own namespace, outbound only | own namespace on a closed network of its own; no route to the internet, no DNS |
+| Reach | the internet | only the backend addresses of the table in force, and the daemon backend; the core's firewall follows the table |
+| Public ports | none | the two listeners, bound by the core and handed over as open sockets |
+| Keys | none | the private keys of the table's certificates, in memory |
+| Image | by digest from an index | by a digest built into Podos |
+
+The rest of section 2 holds: not root, no capabilities, `no_new_privs`, a
+read-only root file system, a writable memory-backed `/tmp`, `core.sock`
+and `plugin.sock` in `PODOS_PLUGIN_DIR`, stop within 10 seconds of
+`SIGTERM`. Generated configuration and key files go to the memory-backed
+directory with mode 0600. The proxy's own management interface, if any, is
+a Unix socket inside the container; no status or admin page on any port.
+
+### 13.2 The listeners socket
+
+`listeners.sock` is a Unix socket in the plugin directory, made by the core.
+The plugin connects. The core answers with one line of JSON and closes:
+
+```json
+{"names": ["http", "https"]}
+```
+
+The open listening sockets follow as file descriptors (`SCM_RIGHTS`) in the
+same message, in the order of the names. The core answers only after
+`hello` and after the first `proxy/apply` was sent, so a proxy never listens
+with an empty table. A plugin asks once its first table is applied and
+starts the proxy then. The SDK function is `sdk.Listeners(ctx)`.
+
+### 13.3 The hooks
+
+`POST /hook/v0/proxy/apply` carries the whole table (section 13.5); the
+answer is `{"generation": N}` once the proxy serves that generation. Limit
+of the body: 8 MiB (not 1 MiB). Deadline: 30 seconds. `operation_id` is
+required. On an error the table applied last stays in force. A table that
+only adds a certificate or a backend must not drop an open connection: a
+reload is allowed only when the listeners or the global limits change.
+
+`GET /hook/v0/proxy/status` (5 seconds) answers:
+
+| Field | Meaning |
+|---|---|
+| `running` | the proxy process runs |
+| `software`, `software_version` | for example `nginx`, `1.30.0` |
+| `generation` | the generation in force |
+| `since` | when this process started (RFC 3339) |
+| `routes`, `backends` | counts in the table in force |
+| `workers`, `old_workers` | proxy worker processes now, and the ones still finishing after a reload |
+| `last_error` | the proxy's own error of the last apply, or `""` |
+
+### 13.4 The two calls
+
+| Call | Purpose |
+|---|---|
+| `GET /plugin/v0/proxy/certificates/ID` | `{"chain_pem": "…", "private_key_pem": "…"}` for a certificate ID of the table in force or the one being sent. Any other ID answers `not_found`. Never log the answer. |
+| `POST /plugin/v0/proxy/requests` | request lines and gauges, as newline-delimited JSON (`application/x-ndjson`), at most 1 MiB per call; the SDK splits a longer batch. Send at least every second or every 500 lines. The core answers 200 always. |
+
+### 13.5 The table
+
+| Field | Type | Meaning |
+|---|---|---|
+| `operation_id` | string | as section 5 |
+| `generation` | number | increases with every table; echoed in the answer |
+| `daemon_backend` | string | `host:port` of the Podos daemon's backend listener |
+| `limits.header_bytes` | number | largest request line plus headers, and the largest URI; over it the request is refused |
+| `limits.header_timeout_seconds` | number | a client must finish its headers in this time |
+| `limits.idle_timeout_seconds` | number | idle keep-alive connection |
+| `limits.body_idle_timeout_seconds` | number | no body bytes from the client for this long |
+| `limits.dial_timeout_seconds` | number | connecting to a backend |
+| `limits.dial_attempts` | number | backends tried for one request when a connect fails |
+| `limits.http2_max_streams` | number | HTTP/2 concurrent streams per connection (advertised in SETTINGS) |
+| `hosts[].host` | string | a name the proxy answers for: exact, or `*.example.com` |
+| `hosts[].tls` | `on` or `off` | with `off` the host is absent on 443: no certificate, no routing |
+| `hosts[].certificate` | string | certificate ID (`sha256:` and the hex of the leaf), when `tls` is `on` |
+| `hosts[].redirect_https` | bool | answer plain HTTP with 308 to the same URL on HTTPS (except routes with `plain_only`) |
+| `hosts[].hsts` | bool | send `Strict-Transport-Security` (section 13.8); the core sets it only when the conditions hold |
+| `routes[].id` | string | the route's identity in request lines; never a name |
+| `routes[].host`, `routes[].path` | string | host and path prefix; the longest prefix wins |
+| `routes[].backends[]` | `{addr, weight}` | ready replicas, `host:port` |
+| `routes[].to_daemon` | string | `""`, or `server`, `registry`, `acme`, `notice`, `static`: no backends, the request goes to `daemon_backend` |
+| `routes[].plain_only` | bool | served on port 80 only |
+| `routes[].max_body_bytes` | number | body limit; over it the answer is 413 |
+| `routes[].response_timeout_seconds` | number | wait for the backend's response |
+| `routes[].allow_plain_http` | bool | the route may be served on port 80 |
+| `routes[].security_headers` | `default`, `strict`, `off` | section 13.8 |
+| `routes[].wake` | bool | reserved; always false |
+| `policy.allowed_sources` | list of CIDR | when not empty, connections from elsewhere are refused |
+| `policy.visitor_address_header` | string | take the visitor's address from this header, only on connections from `allowed_sources` |
+| `policy.client_ca_pem` | string | when set, require a client certificate signed by this CA on 443 |
+| `strip_headers` | list of strings | request header names (lower case) removed from every visitor request (section 13.6) |
+
+Round robin over the backends of a route, weights respected; a connect that
+fails goes to the next backend, up to `dial_attempts`. Health checks are the
+core's: only ready replicas are in the table.
+
+### 13.6 Headers, `strip_headers` and the `podos-` rule
+
+Before the proxy sets any header of its own, it removes from the visitor's
+request every name in `strip_headers`, every header name that contains `_`,
+and every `Hop-by-hop` header. Then it sets, on every request to a backend:
+
+- `X-Forwarded-For`: the visitor's address only. It is set, never appended
+  to.
+- `X-Forwarded-Host` (the `Host` the visitor used), `X-Forwarded-Proto`
+  (`http` or `https`) and `X-Request-Id` (a new value for every request;
+  the visitor's is discarded). The `Host` header passes unchanged.
+
+A request that carries any header whose name starts with `podos-`, in any
+case, over HTTP/1.1 or HTTP/2, is refused with 400 and reaches no backend.
+Only the proxy sets such headers, and only on a request to the daemon
+backend (`to_daemon`): `Podos-Route` (the key), `Podos-Client` (the
+visitor's address without port), `Podos-Scheme` (`http` or `https`) and
+`Podos-Request-Id` (the same value as `X-Request-Id`). A request to a
+service never carries a `Podos-*` header. No other `Podos-*` name exists.
+
+A request with `Upgrade` is passed only when it is exactly one `websocket`
+upgrade; any other upgrade (such as `h2c`) is refused with a 4xx answer.
+
+### 13.7 Retries and the body
+
+A request is sent to a backend again only when the connect failed and
+nothing was sent, for every method. A backend that breaks after the request
+began (for example in the middle of its body) has received ONE request, and
+the visitor gets 502. A body is streamed to the backend, not stored. A body
+over `max_body_bytes` is answered with 413, with `Content-Length` and
+chunked alike.
+
+### 13.8 Security headers
+
+On every response of a route to a service, according to `security_headers`.
+The application's own value always wins: a header the application sets is
+passed unchanged, the proxy only fills in what is missing. `Server` and
+`X-Powered-By` of the application are removed in `default` and `strict`.
+
+| Header | `default` | `strict` | `off` |
+|---|---|---|---|
+| `Strict-Transport-Security` | `max-age=31536000`, only on HTTPS and only when the host has `hsts` | adds `includeSubDomains` | none |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` | none |
+| `X-Frame-Options` | `SAMEORIGIN` | `DENY` | none |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | same | none |
+| `Cross-Origin-Opener-Policy` | none | `same-origin` | none |
+| `Permissions-Policy` | none | camera, microphone, geolocation and payment off | none |
+
+`Content-Security-Policy`, cookie flags and `Cross-Origin-*` policies are not
+set by the proxy. Responses of the proxy's own redirects carry no
+`Strict-Transport-Security`.
+
+### 13.9 TLS and names
+
+TLS 1.2 and 1.3 only, no compression, no renegotiation, a current cipher
+list with forward secrecy, session tickets off or with rotated keys. A
+connection whose SNI names no host with `tls` `on` (or has no SNI) gets no
+certificate: the handshake fails. When the SNI and the `Host` header differ
+the answer is 421. An unknown `Host` is answered 404.
+
+### 13.10 The request line
+
+One line for every request that matched a route, sent to
+`POST /plugin/v0/proxy/requests`:
+
+| Field | Meaning |
+|---|---|
+| `id` | the route's `id` |
+| `time` | start of the request, RFC 3339 in UTC |
+| `method`, `host`, `path` | `path` without the query string |
+| `status` | the status sent to the visitor |
+| `duration_ms` | total time |
+| `bytes_in`, `bytes_out` | body bytes |
+| `client` | the visitor's address, without port |
+| `backend` | the `addr` that served it |
+| `request_id` | the `X-Request-Id` sent to the backend |
+
+A gauge line has only `id` and `in_flight`: the requests being served now
+on that route. After the load ends the last gauge of a route is 0. The core
+drops a line whose `id` is not in the table in force, cuts long values and
+bounds the rate; what it drops is counted in the status it shows.
+
+## 14. The proxy conformance suite
+
+`sdktest.RunProxyConformance(t, sdktest.ProxyTarget{...})` runs the real
+plugin process (and the proxy it brings) against the SDK's fake core. The
+fake core owns two real listening sockets and hands them over on
+`listeners.sock`; it serves certificates from a test CA; the suite starts
+its own backends and makes real HTTP, HTTPS and HTTP/2 requests. Every case
+starts a fresh plugin.
+
+| Case | What it checks |
+|---|---|
+| `hello_and_status` | hello says 0.2 and `proxy`; the listeners are asked for; status describes the table in force |
+| `apply_rules` | `operation_id` is required; the same operation twice gives the same answer |
+| `routing_by_host_and_longest_path` | host, then the longest path prefix, on HTTP and HTTPS |
+| `unknown_host_404` | an unknown `Host` is 404 and reaches no backend |
+| `to_daemon_headers` | a `to_daemon` route arrives at the daemon backend with the four `Podos-*` headers and the visitor's address; a service gets none |
+| `visitor_podos_header_400` | a `Podos-*` header in any case, over HTTP/1.1, TLS and HTTP/2, is 400 |
+| `strip_headers_and_forwarded_for` | every name of `strip_headers` and every name with `_` is gone; `X-Forwarded-For` is set, not appended |
+| `request_id` | a new `X-Request-Id` for every request; the visitor's is discarded |
+| `only_websocket_upgrades` | `h2c` and other upgrades are refused; a WebSocket upgrade carries data |
+| `round_robin_and_next_on_refused_dial` | requests spread over three backends; a refused dial goes to the next |
+| `dead_backend_mid_body_one_request` | a backend that dies in the middle of a body gets ONE request, the visitor 502 (Content-Length and chunked) |
+| `third_dial_never_after_a_taken_request` | replicas `[refuses, dies after taking the request, third]` in every rotation: the visitor gets 502 and the third replica gets nothing; only when the third is the first replica does it answer 200 |
+| `third_dial_never_after_a_closed_request` | the same where the second replica reads the whole body and closes the connection without answering |
+| `idle_websocket_outlives_response_timeout` | a WebSocket silent for 7 s with `response_timeout_seconds` of 2 stays open on HTTP and HTTPS: that timeout is for the response's headers |
+| `refused_requests_have_request_lines` | a route with no replica (503) and a body over `max_body_bytes` (413) each leave a request line with the route's `id` and that status |
+| `body_limit_413` | 413 over `max_body_bytes` with `Content-Length` and chunked; bodies within the limit pass |
+| `redirect_https_308_flagged_hosts_only` | 308 to HTTPS only for hosts with `redirect_https`, method and query kept |
+| `tls_off_host_absent_on_443` | a host with `tls` `off` is served on 80, gets no certificate and no routing on 443 |
+| `unknown_sni_no_certificate` | an unknown or missing SNI gets no certificate |
+| `sni_host_mismatch_421` | SNI and `Host` differ: 421 |
+| `certificate_replaced_under_load` | a new apply with a new certificate: the new one is served, no request fails meanwhile |
+| `hundred_applies_websocket_alive` | 100 applies; an open WebSocket still carries data |
+| `request_lines` | a line for every request with the route's `id`, no query string, the backend and the request id |
+| `in_flight_gauges_return_to_zero` | gauges above 0 under load, 0 afterwards |
+| `security_headers_default` | section 13.8 in `default`, HSTS only on HTTPS for a host with `hsts` |
+| `security_headers_strict` | section 13.8 in `strict` |
+| `security_headers_off` | no header added in `off` |
+| `security_headers_application_value_wins` | the application's own values pass unchanged |
+| `server_and_powered_by_removed` | the application's `Server` and `X-Powered-By` are removed |
+
+A plugin that cannot pass a case lists it in `ProxyTarget.Skip` with the
+reason; every such entry is a known gap, not a pass.
+
+## 15. The proxy hardening suite
+
+`sdktest.RunProxyHardening` runs against the same target. Each case is a
+line of the list "what the proxy is told".
+
+| Case | What it checks |
+|---|---|
+| `tls_1_0_and_1_1_refused` | TLS 1.0 and 1.1 are refused; 1.2 and 1.3 work |
+| `no_version_in_server_or_error_pages` | no software name or version in `Server` or in error pages |
+| `transfer_encoding_with_content_length_refused` | both headers in one request: 400 or closed, nothing reaches the backend |
+| `doubled_host_refused` | two `Host` headers: 400 or closed |
+| `header_name_with_underscore_dropped` | such a header never reaches the backend |
+| `oversized_header_refused` | a header or a header count over the limit: 4xx or closed |
+| `oversized_uri_refused` | a URI over `header_bytes`: 4xx or closed |
+| `http2_max_streams_honoured` | the proxy advertises `SETTINGS_MAX_CONCURRENT_STREAMS` of at most `http2_max_streams` |
+| `slow_headers_cut_at_the_timeout` | a client that never ends its headers is cut after `header_timeout_seconds` |
+
+## 16. Changes from 0.1
+
+- New extension point and capability `proxy`; new manifest keys `kind` and
+  `[proxy]`; new hooks `proxy/apply` and `proxy/status`; new plugin calls
+  `proxy/certificates/ID` and `proxy/requests`; new socket `listeners.sock`.
+- The body limit of one hook (`proxy/apply`) is 8 MiB.
+- Provider plugins are unchanged and keep speaking 0.1.

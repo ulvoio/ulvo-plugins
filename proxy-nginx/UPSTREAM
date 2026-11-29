@@ -1,0 +1,4 @@
+# The official nginx image this plugin is built from (stable line). The daily
+# watch moves both lines together; the digest is that of the image index.
+version=1.30.8
+digest=sha256:755983e0e0e568e4c86297cc91485d7a6f9fb73e42d8a19cdba3eac9e8b8cfc9

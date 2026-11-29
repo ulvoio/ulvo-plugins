@@ -115,6 +115,7 @@ type Core struct {
 	seq      int
 	stall    map[string]bool
 	runner   func(context.Context, sdk.Plugin, sdk.Options) error
+	px       *proxyState // only when the manifest lists "proxy"
 }
 
 // Limits of the key-value store (section 6.6).
@@ -130,8 +131,12 @@ func NewCore(t testing.TB, opts Options) *Core {
 	if opts.Granted == nil {
 		opts.Granted = slices.Clone(opts.Manifest.Capabilities)
 	}
+	isProxy := slices.Contains(opts.Manifest.ExtensionPoints, sdk.ExtProxy)
 	if len(opts.Speaks) == 0 {
 		opts.Speaks = []string{sdk.ProtocolVersion}
+		if isProxy {
+			opts.Speaks = []string{sdk.ProxyProtocol}
+		}
 	}
 	if opts.ConfigVersion == 0 {
 		opts.ConfigVersion = 1
@@ -156,6 +161,9 @@ func NewCore(t testing.TB, opts Options) *Core {
 	}
 	c.srv = &http.Server{Handler: http.HandlerFunc(c.serve), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = c.srv.Serve(ln) }()
+	if isProxy {
+		c.startProxy()
+	}
 	t.Cleanup(func() {
 		_ = c.srv.Close()
 		_ = os.RemoveAll(dir)
@@ -325,6 +333,8 @@ func capability(method, path string) string {
 		return sdk.CapIngressPolicy
 	case strings.HasPrefix(path, "/firewall-sources/"):
 		return sdk.CapFirewallSources
+	case strings.HasPrefix(path, "/proxy/"):
+		return sdk.CapProxy
 	}
 	return ""
 }
@@ -383,6 +393,10 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		c.deleted(w, had)
 	case path == "/client-certificates" && r.Method == http.MethodPost:
 		c.clientCert(w, body)
+	case c.px != nil && r.Method == http.MethodGet && strings.HasPrefix(path, "/proxy/certificates/"):
+		c.proxyCertificate(w, strings.TrimPrefix(path, "/proxy/certificates/"))
+	case c.px != nil && r.Method == http.MethodPost && path == "/proxy/requests":
+		c.proxyRequests(w, body)
 	case strings.HasPrefix(path, "/firewall-sources/"):
 		c.firewallSources(w, r.Method, strings.TrimPrefix(path, "/firewall-sources/"), body)
 	case path == "/state" && r.Method == http.MethodGet:

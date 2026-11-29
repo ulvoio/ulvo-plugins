@@ -1,0 +1,46 @@
+name: check
+
+# gofmt, go vet and go test (the Makefile's `check`) on GitHub's own runners,
+# plus the shell scripts of tools/ and their tests. The images are built and
+# tested by proxy-image.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Go version is the one of go.mod ("go 1.26.0"); setup-go takes the
+      # newest patch release that satisfies it.
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # gofmt -l, go vet ./..., go test -race ./...
+      - name: make check
+        run: make check
+
+      # shellcheck is on the runner image (ubuntu-24.04).
+      - name: Scripts of tools/
+        run: |
+          shellcheck -s sh tools/*.sh
+          make tools-test

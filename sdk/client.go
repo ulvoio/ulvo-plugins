@@ -58,6 +58,11 @@ func newClient(socketPath string) *Client {
 // coreClient returns a Client for core.sock in dir.
 func coreClient(dir string) *Client { return newClient(filepath.Join(dir, CoreSocket)) }
 
+// ClientFor returns a Client for the plugin directory dir, for code that
+// runs outside a hook handler (a proxy adapter's flush loop, tests). Inside a
+// handler use ClientFrom(ctx). Close it when done.
+func ClientFor(dir string) *Client { return coreClient(dir) }
+
 // Close releases idle connections.
 func (c *Client) Close() { c.hc.CloseIdleConnections() }
 
@@ -164,16 +169,25 @@ func (c *Client) ListState(ctx context.Context) ([]string, error) {
 // do sends one request. A non-2xx answer becomes an *Error. in is marshalled
 // as the JSON body (nil: no body); out receives a non-empty 2xx body.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
-	var body io.Reader
+	var raw []byte
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return fmt.Errorf("sdk: encode request: %w", err)
 		}
-		if len(b) > MaxBodyBytes {
+		raw = b
+	}
+	return c.doBody(ctx, method, path, "application/json", raw, out)
+}
+
+// doBody is do with a body that is already encoded (nil: no body).
+func (c *Client) doBody(ctx context.Context, method, path, contentType string, raw []byte, out any) error {
+	var body io.Reader
+	if raw != nil {
+		if len(raw) > MaxBodyBytes {
 			return Errorf(CodeInvalid, "request body larger than 1 MiB")
 		}
-		body = bytes.NewReader(b)
+		body = bytes.NewReader(raw)
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -181,8 +195,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if err != nil {
 		return fmt.Errorf("sdk: build request: %w", err)
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if raw != nil {
+		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set("Accept", "application/json")
 	if id := RequestID(ctx); id != "" {

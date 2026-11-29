@@ -1,0 +1,349 @@
+package sdk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Protocol and names.
+const (
+	ProxyProtocol = "0.2"
+	ExtProxy      = "proxy"
+	CapProxy      = "proxy"
+
+	// Hooks (the core calls the plugin).
+	HookApply  = "/hook/v0/proxy/apply"  // POST, ProxyTable in, ProxyApplied out
+	HookStatus = "/hook/v0/proxy/status" // GET, Status out
+
+	// Plugin API (the plugin calls the core).
+	PathCertificates = "/plugin/v0/proxy/certificates/" // GET, + certificate ID; Certificate out
+	PathRequests     = "/plugin/v0/proxy/requests"      // POST, NDJSON of Line
+
+	// ListenersSocket is the file in the plugin's directory on which the
+	// core hands the public listeners over (SCM_RIGHTS), after one JSON line
+	// of ListenerNames.
+	ListenersSocket = "listeners.sock"
+
+	// Limits.
+	MaxTableBytes    = 8 << 20
+	MaxRequestsBytes = 1 << 20
+	ApplyDeadline    = 30 * time.Second
+	StatusDeadline   = 5 * time.Second
+)
+
+// Headers the proxy sets on a request to a backend and removes from every
+// request of a visitor. No other Podos-* name exists.
+const (
+	HeaderRoute  = "Podos-Route"  // the to_daemon key; only to the daemon backend
+	HeaderClient = "Podos-Client" // the visitor's address; only to the daemon backend
+	HeaderScheme = "Podos-Scheme" // "http" or "https"; only to the daemon backend
+
+)
+
+// Keys of Route.ToDaemon.
+const (
+	DaemonServer   = "server"
+	DaemonRegistry = "registry"
+	DaemonACME     = "acme"
+	DaemonNotice   = "notice"
+	DaemonStatic   = "static" // round 15a only: static sites, until their container exists
+)
+
+// Values of Route.SecurityHeaders.
+const (
+	HeadersDefault = "default"
+	HeadersStrict  = "strict"
+	HeadersOff     = "off"
+)
+
+// ListenerNames is the one line the core writes on ListenersSocket; the
+// descriptors follow in the same order.
+type ListenerNames struct {
+	Names []string `json:"names"` // "http", "https"
+}
+
+// Table is the body of the apply hook: everything the proxy serves.
+type ProxyTable struct {
+	OperationID   string       `json:"operation_id"`
+	Generation    uint64       `json:"generation"`
+	DaemonBackend string       `json:"daemon_backend"` // "10.90.0.1:7891"
+	Limits        ProxyLimits  `json:"limits"`
+	Hosts         []ProxyHost  `json:"hosts"`
+	Routes        []ProxyRoute `json:"routes"`
+	Policy        ProxyPolicy  `json:"policy"`
+	// StripHeaders are request header names the proxy removes from every
+	// request of a visitor before it sets its own (lower case). A request
+	// with any header that starts with "podos-" is refused with 400.
+	StripHeaders []string `json:"strip_headers"`
+}
+
+// Limits hold for every route.
+type ProxyLimits struct {
+	HeaderBytes            int `json:"header_bytes"`
+	HeaderTimeoutSeconds   int `json:"header_timeout_seconds"`
+	IdleTimeoutSeconds     int `json:"idle_timeout_seconds"`
+	BodyIdleTimeoutSeconds int `json:"body_idle_timeout_seconds"`
+	DialTimeoutSeconds     int `json:"dial_timeout_seconds"`
+	DialAttempts           int `json:"dial_attempts"`
+	HTTP2MaxStreams        int `json:"http2_max_streams"`
+}
+
+// Host is one name the proxy answers for. TLS is "on" or "off". With "on",
+// Certificate is the ID to fetch; a host whose certificate is not ready is
+// sent with TLS "off" and a notice route, and must be absent on 443.
+type ProxyHost struct {
+	Host          string `json:"host"` // exact, or "*.example.com"
+	TLS           string `json:"tls"`
+	Certificate   string `json:"certificate"`
+	RedirectHTTPS bool   `json:"redirect_https"`
+	HSTS          bool   `json:"hsts"`
+}
+
+// Route is one host and path prefix. It has Backends or ToDaemon, never both.
+type ProxyRoute struct {
+	ID                     string         `json:"id"`
+	Host                   string         `json:"host"`
+	Path                   string         `json:"path"`
+	Backends               []ProxyBackend `json:"backends"`
+	ToDaemon               string         `json:"to_daemon"`
+	PlainOnly              bool           `json:"plain_only"` // served on port 80 only (acme, notice)
+	MaxBodyBytes           int64          `json:"max_body_bytes"`
+	ResponseTimeoutSeconds int            `json:"response_timeout_seconds"`
+	AllowPlainHTTP         bool           `json:"allow_plain_http"`
+	SecurityHeaders        string         `json:"security_headers"`
+	Wake                   bool           `json:"wake"` // reserved for stage 11; always false
+}
+
+// Backend is one ready replica.
+type ProxyBackend struct {
+	Addr   string `json:"addr"` // "10.88.3.7:8080"
+	Weight int    `json:"weight"`
+}
+
+// Policy is the server-wide ingress policy (a provider plugin may set it).
+type ProxyPolicy struct {
+	AllowedSources       []string `json:"allowed_sources"`
+	VisitorAddressHeader string   `json:"visitor_address_header"`
+	ClientCAPEM          string   `json:"client_ca_pem"`
+}
+
+// Applied is the answer of the apply hook: the proxy serves this generation.
+type ProxyApplied struct {
+	Generation uint64 `json:"generation"`
+}
+
+// Status is the answer of the status hook.
+type ProxyStatus struct {
+	Running         bool      `json:"running"`
+	Software        string    `json:"software"`
+	SoftwareVersion string    `json:"software_version"`
+	Generation      uint64    `json:"generation"`
+	Since           time.Time `json:"since"`
+	Routes          int       `json:"routes"`
+	Backends        int       `json:"backends"`
+	Workers         int       `json:"workers"`
+	OldWorkers      int       `json:"old_workers"`
+	LastError       string    `json:"last_error"`
+}
+
+// Certificate is the answer of the certificates call.
+type ProxyCertificate struct {
+	ChainPEM      string `json:"chain_pem"`
+	PrivateKeyPEM string `json:"private_key_pem"`
+}
+
+// Line is one line of the requests call. With Method set it is a request
+// line; with only ID and InFlight it is a gauge.
+type ProxyLine struct {
+	ID         string    `json:"id"`
+	Time       time.Time `json:"time,omitzero"`
+	Method     string    `json:"method,omitempty"`
+	Host       string    `json:"host,omitempty"`
+	Path       string    `json:"path,omitempty"` // no query string
+	Status     int       `json:"status,omitempty"`
+	DurationMS int64     `json:"duration_ms,omitempty"`
+	BytesIn    int64     `json:"bytes_in,omitempty"`
+	BytesOut   int64     `json:"bytes_out,omitempty"`
+	Client     string    `json:"client,omitempty"`
+	Backend    string    `json:"backend,omitempty"`
+	RequestID  string    `json:"request_id,omitempty"`
+	InFlight   *int      `json:"in_flight,omitempty"`
+}
+
+// ProxyProvider implements the proxy extension point (protocol 0.2).
+type ProxyProvider interface {
+	// Apply makes the proxy serve the whole table and returns when it does.
+	// On an error the table applied last stays in force.
+	Apply(ctx context.Context, t ProxyTable) (ProxyApplied, error)
+	// Status reports the proxy as it runs now.
+	Status(ctx context.Context) (ProxyStatus, error)
+}
+
+// Listener is one public listening socket handed over by the core.
+type Listener struct {
+	Name string // "http" or "https"
+	File *os.File
+}
+
+// Listeners asks the core for the public listeners (ListenersSocket in the
+// plugin's directory). The caller owns the files.
+func Listeners(ctx context.Context) ([]Listener, error) {
+	dir := os.Getenv(EnvPluginDir)
+	if dir == "" {
+		return nil, fmt.Errorf("sdk: %s is not set", EnvPluginDir)
+	}
+	return ListenersIn(ctx, dir)
+}
+
+// maxListeners bounds what ListenersIn accepts; the core hands over two.
+const maxListeners = 8
+
+// ListenersIn is Listeners for the plugin directory dir.
+func ListenersIn(ctx context.Context, dir string) ([]Listener, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", filepath.Join(dir, ListenersSocket))
+	if err != nil {
+		return nil, fmt.Errorf("sdk: connect to %s: %w", ListenersSocket, err)
+	}
+	defer conn.Close()
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return nil, errors.New("sdk: listeners socket is not a Unix socket")
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = uc.SetDeadline(dl)
+	} else {
+		_ = uc.SetDeadline(time.Now().Add(defaultCallTimeout))
+	}
+	stop := context.AfterFunc(ctx, func() { _ = uc.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+
+	var (
+		line []byte
+		fds  []int
+	)
+	closeFDs := func() {
+		for _, fd := range fds {
+			_ = syscall.Close(fd)
+		}
+	}
+	buf := make([]byte, 4096)
+	oob := make([]byte, syscall.CmsgSpace(4*maxListeners))
+	for !bytes.Contains(line, []byte{'\n'}) {
+		if len(line) > len(buf) {
+			closeFDs()
+			return nil, errors.New("sdk: listeners answer has no end of line")
+		}
+		n, oobn, _, _, err := uc.ReadMsgUnix(buf, oob)
+		if oobn > 0 {
+			msgs, perr := syscall.ParseSocketControlMessage(oob[:oobn])
+			if perr != nil {
+				closeFDs()
+				return nil, fmt.Errorf("sdk: listeners answer: %w", perr)
+			}
+			for _, m := range msgs {
+				got, perr := syscall.ParseUnixRights(&m)
+				if perr != nil {
+					continue
+				}
+				for _, fd := range got {
+					syscall.CloseOnExec(fd)
+				}
+				fds = append(fds, got...)
+			}
+		}
+		line = append(line, buf[:n]...)
+		if err != nil && !bytes.Contains(line, []byte{'\n'}) {
+			closeFDs()
+			return nil, fmt.Errorf("sdk: read listeners answer: %w", err)
+		}
+	}
+	var names ListenerNames
+	if err := json.Unmarshal(line, &names); err != nil || len(names.Names) == 0 || len(names.Names) > maxListeners {
+		closeFDs()
+		return nil, errors.New("sdk: listeners answer is not a list of names")
+	}
+	if len(names.Names) != len(fds) {
+		closeFDs()
+		return nil, fmt.Errorf("sdk: core named %d listeners and sent %d descriptors", len(names.Names), len(fds))
+	}
+	out := make([]Listener, len(fds))
+	for i, fd := range fds {
+		out[i] = Listener{Name: names.Names[i], File: os.NewFile(uintptr(fd), "listener-"+names.Names[i])}
+	}
+	return out, nil
+}
+
+// certificateID is what an ID of the table looks like: "sha256:" and hex.
+var certificateID = regexp.MustCompile(`^[A-Za-z0-9:._-]{1,128}$`)
+
+// operations of the proxy hooks
+
+func (s *server) proxyApply(ctx context.Context, body []byte) (any, error) {
+	var t ProxyTable
+	if err := decode(body, &t); err != nil {
+		return nil, err
+	}
+	if err := checkID(t.OperationID); err != nil {
+		return nil, err
+	}
+	return s.p.Proxy.Apply(ctx, t)
+}
+
+func (s *server) proxyStatus(ctx context.Context, _ []byte) (any, error) {
+	return s.p.Proxy.Status(ctx)
+}
+
+// ProxyCertificate fetches the chain and key of a certificate ID of the
+// table in force. Never log the answer.
+func (c *Client) ProxyCertificate(ctx context.Context, id string) (ProxyCertificate, error) {
+	if !certificateID.MatchString(id) {
+		return ProxyCertificate{}, Errorf(CodeInvalid, "invalid certificate id")
+	}
+	var out ProxyCertificate
+	err := c.do(ctx, http.MethodGet, strings.TrimPrefix(PathCertificates, PluginAPIPrefix)+id, nil, &out)
+	return out, err
+}
+
+// ProxyRequests sends request lines and gauges; at most MaxRequestsBytes
+// encoded. The core checks every line and drops what the table in force
+// does not allow.
+func (c *Client) ProxyRequests(ctx context.Context, lines []ProxyLine) error {
+	var chunk []byte
+	flush := func() error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		err := c.doBody(ctx, http.MethodPost, strings.TrimPrefix(PathRequests, PluginAPIPrefix), "application/x-ndjson", chunk, nil)
+		chunk = chunk[:0]
+		return err
+	}
+	for _, l := range lines {
+		b, err := json.Marshal(l)
+		if err != nil {
+			return fmt.Errorf("sdk: encode request line: %w", err)
+		}
+		b = append(b, '\n')
+		if len(b) > MaxRequestsBytes {
+			return Errorf(CodeInvalid, "a request line is larger than 1 MiB")
+		}
+		if len(chunk)+len(b) > MaxRequestsBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		chunk = append(chunk, b...)
+	}
+	return flush()
+}

@@ -1,0 +1,143 @@
+name: upstream-watch
+
+# Every day: asks the nginx project for its newest STABLE release (and
+# HAProxy's project for its newest release of the LTS line we follow, once
+# proxy-haproxy/ exists), and the digest of the official image (Docker Hub
+# library/nginx, the image index) for it. It reads the Dockerfile's one
+# "FROM ...@sha256:... AS upstream" line; the Go build stage is never touched.
+#   - UPSTREAM behind: a pull request changes UPSTREAM and the Dockerfile's
+#     digest, and starts check.yml and proxy-image.yml (publish=false) on its
+#     branch, so the proxy is built, scanned and tested against the real
+#     proxy before anyone merges. Nothing is released by this workflow.
+#   - The project has a newer release but the official image does not yet:
+#     nothing happens; the next day asks again.
+#   - A new stable or LTS LINE (nginx 1.32, HAProxy 3.6): an issue. A line is a
+#     decision, never an automatic change.
+# The logic is tools/upstream-watch.sh (tested against saved answers by
+# `make tools-test`). The workflow uses only its own GITHUB_TOKEN.
+#
+# Repository settings this needs (Settings > Actions > General > Workflow
+# permissions): "Allow GitHub Actions to create and approve pull requests".
+# A pull request opened with GITHUB_TOKEN does not start workflows by itself,
+# which is why the checks are started below with workflow_dispatch (a run that
+# the token may start) and show up on the branch's head commit.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      proxies: ${{ steps.find.outputs.proxies }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only a folder with both files is watched (proxy-haproxy is skipped
+      # until it exists).
+      - name: Find the proxy folders
+        id: find
+        run: |
+          list=""
+          for d in proxy-*/; do
+            d="${d%/}"
+            [ -f "${d}/UPSTREAM" ] && [ -f "${d}/Dockerfile" ] || continue
+            printf '%s' "${d}" | grep -Eq '^proxy-[a-z0-9-]+$' || { echo "bad folder name ${d}" >&2; exit 1; }
+            list="${list}\"${d}\","
+          done
+          echo "proxies=[${list%,}]" >> "${GITHUB_OUTPUT}"
+          echo "watching: [${list%,}]"
+
+  watch:
+    needs: discover
+    if: ${{ needs.discover.outputs.proxies != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        proxy: ${{ fromJSON(needs.discover.outputs.proxies) }}
+    name: watch (${{ matrix.proxy }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the branch of the change
+      pull-requests: write
+      issues: write
+      actions: write # start the checks on the branch
+    env:
+      PROXY: ${{ matrix.proxy }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The token stays in the git config for the push below, in this job only.
+          persist-credentials: true
+
+      - name: Ask the projects
+        id: ask
+        run: |
+          out="$(sh tools/upstream-watch.sh check "${PROXY}")"
+          printf '%s\n' "${out}"
+          for key in action version digest line current_version newest_version line_action; do
+            value="$(printf '%s\n' "${out}" | sed -n "s/^${key}=//p" | head -n 1)"
+            echo "${key}=${value}" >> "${GITHUB_OUTPUT}"
+          done
+
+      - name: A new line is a decision (issue)
+        if: ${{ steps.ask.outputs.line != '' && steps.ask.outputs.line_action == 'issue' }}
+        env:
+          LINE: ${{ steps.ask.outputs.line }}
+        run: |
+          case "${PROXY}" in
+            proxy-nginx) what="nginx stable line ${LINE}" ;;
+            *) what="${PROXY} line ${LINE}" ;;
+          esac
+          title="A new ${what}: decide whether to follow it"
+          if gh issue list --state all --limit 200 --json title --jq '.[].title' | grep -Fxq "${title}"; then
+            echo "An issue '${title}' exists already (open or closed): nothing to do"
+            exit 0
+          fi
+          body="The project has a new line: ${LINE}. A line is a decision, not an automatic change: read its changes first (hardening, removed options, the njs or Lua behaviour the adapter relies on), then change UPSTREAM and the Dockerfile in one pull request, or close this issue with the reason. Found by the daily upstream-watch run."
+          gh issue create --title "${title}" --body "${body}"
+
+      - name: A newer release or a rebuilt image (pull request)
+        if: ${{ steps.ask.outputs.action == 'update' }}
+        env:
+          VERSION: ${{ steps.ask.outputs.version }}
+          DIGEST: ${{ steps.ask.outputs.digest }}
+          OLD_VERSION: ${{ steps.ask.outputs.current_version }}
+        run: |
+          # The script has checked both values; check again before they are used in a branch name.
+          printf '%s' "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          printf '%s' "${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          short="$(printf '%s' "${DIGEST}" | cut -c8-15)"
+          branch="upstream/${PROXY}-${VERSION}-${short}"
+          if [ -n "$(gh pr list --state all --head "${branch}" --json number --jq '.[].number')" ]; then
+            echo "A pull request for ${branch} exists already (open, merged or closed): nothing to do"
+            exit 0
+          fi
+          sh tools/upstream-watch.sh apply "${PROXY}" "${VERSION}" "${DIGEST}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "${branch}"
+          git add "${PROXY}/UPSTREAM" "${PROXY}/Dockerfile"
+          git commit -m "${PROXY}: follow upstream ${VERSION} (${DIGEST})"
+          git push origin "${branch}"
+          body="Upstream moved: ${OLD_VERSION} to ${VERSION}, official image digest ${DIGEST}. Changes UPSTREAM and the FROM line of the Dockerfile only. The checks below (check, proxy-image with publish=false) build the image, scan it and run the conformance and hardening tests against the real proxy. Merge only when they are green; the merge to main publishes the image (proxy-image.yml), and the digest then goes into a Podos release."
+          gh pr create --base main --head "${branch}" \
+            --title "${PROXY}: follow upstream ${VERSION}" --body "${body}"
+          gh workflow run check.yml --ref "${branch}"
+          gh workflow run proxy-image.yml --ref "${branch}" -f publish=false

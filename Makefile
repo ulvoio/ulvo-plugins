@@ -1,4 +1,8 @@
-.PHONY: check fmt-check vet test
+.PHONY: check fmt-check vet test tools-test
+
+# The saved-answer tests of tools/upstream-watch.sh (no network).
+tools-test:
+	sh tools/test-upstream-watch.sh
 
 check: fmt-check vet test
 

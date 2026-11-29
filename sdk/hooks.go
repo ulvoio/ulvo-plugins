@@ -107,6 +107,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serve(w, r, name, http.MethodPost, configChangedDeadline, s.configChanged)
 	case "tick":
 		s.serve(w, r, name, http.MethodPost, tickDeadline, s.tick)
+	case "proxy/apply":
+		s.serveIf(s.p.Proxy != nil, w, r, name, ApplyDeadline, s.proxyApply)
+	case "proxy/status":
+		s.serveIf2(s.p.Proxy != nil, w, r, name, http.MethodGet, StatusDeadline, s.proxyStatus)
 	case "dns/present":
 		s.serveIf(s.p.DNS != nil, w, r, name, dnsDeadline, s.dnsPresent)
 	case "dns/cleanup":
@@ -134,6 +138,24 @@ func (s *server) serveIf(implemented bool, w http.ResponseWriter, r *http.Reques
 	s.serve(w, r, name, http.MethodPost, d, fn)
 }
 
+// serveIf2 is serveIf for a hook with another method.
+func (s *server) serveIf2(implemented bool, w http.ResponseWriter, r *http.Request, name, method string, d time.Duration, fn hookFunc) {
+	if !implemented {
+		s.fail(w, Errorf(CodeNotFound, "extension point of %s is not implemented by this plugin", name))
+		return
+	}
+	s.serve(w, r, name, method, d, fn)
+}
+
+// bodyLimit is the largest request body a hook takes: 1 MiB, and 8 MiB for
+// the proxy table.
+func bodyLimit(r *http.Request) int {
+	if r.URL.Path == HookApply {
+		return MaxTableBytes
+	}
+	return MaxBodyBytes
+}
+
 type hookFunc func(ctx context.Context, body []byte) (any, error)
 
 // prepare does what every hook needs before its own code: check the method,
@@ -149,14 +171,15 @@ func (s *server) prepare(w http.ResponseWriter, r *http.Request, method string, 
 	// A client that sends its body too slowly must not hold the handler.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(s.bodyTimeout))
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
+	limit := bodyLimit(r)
+	body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err == nil {
 		// Keep the deadline after a failed read: the server tries to drain the
 		// rest of an unread body before it answers, and must not wait for it.
 		_ = rc.SetReadDeadline(time.Time{})
 	}
-	if err == nil && len(body) > MaxBodyBytes {
-		err = Errorf(CodeInvalid, "request body larger than 1 MiB")
+	if err == nil && len(body) > limit {
+		err = Errorf(CodeInvalid, "request body larger than %d MiB", limit>>20)
 	} else if err != nil {
 		err = Errorf(CodeInvalid, "cannot read request body")
 	}

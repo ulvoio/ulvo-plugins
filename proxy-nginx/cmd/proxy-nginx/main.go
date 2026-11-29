@@ -1,0 +1,259 @@
+// Command proxy-nginx is the adapter of the nginx proxy plugin: process 1 of
+// its container. It writes the fixed nginx.conf, starts nginx on the sockets
+// the core hands over, and keeps the routes, replicas and certificates in
+// nginx's njs dictionaries over a Unix socket, with no reload.
+package main
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/podos-org/podos-plugins/sdk"
+)
+
+const (
+	pluginName    = "proxy-nginx" // equals podos-plugin.toml
+	pluginVersion = "0.1.0"
+)
+
+//go:embed route.js
+var routeJS []byte
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func main() {
+	// The adapter has a budget of 8 MiB: collect early. (A memory limit made the
+	// collector run all the time: 0.5 tick a second at rest.)
+	debug.SetGCPercent(25)
+	dir := env("PODOS_PROXY_DIR", "/run/podos-proxy")
+	p, err := newProxy(dir, env("PODOS_PROXY_BIN", "/usr/sbin/nginx"),
+		env("PODOS_PROXY_JS_MODULE", "/usr/lib/nginx/modules/ngx_http_js_module.so"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "plugin:", err)
+		os.Exit(1)
+	}
+	sdk.Main(sdk.Plugin{Name: pluginName, Version: pluginVersion, ExtensionPoints: []string{sdk.ExtProxy}, Proxy: p})
+	p.shutdown() // SIGTERM: SIGQUIT to nginx and wait
+}
+
+type proxy struct {
+	dir, module string
+	log         *slog.Logger
+	n           *nginx
+	rep         *reporter
+	stop        chan struct{}
+	firstReady  chan struct{}
+	readyOnce   sync.Once
+	trimmed     sync.Once
+
+	mu       sync.Mutex
+	started  bool
+	cli      *sdk.Client
+	conf     string
+	ls       []listenSpec
+	have     state
+	want     state
+	ids      []string
+	gen      uint64
+	routes   int
+	backends int
+	lastErr  string
+}
+
+func newProxy(dir, bin, module string) (*proxy, error) {
+	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
+		return nil, err
+	}
+	// One user in the container: the directory is private. Started as root
+	// (a test), nginx's worker is another user and needs to pass through.
+	mode := os.FileMode(0o700)
+	if os.Geteuid() == 0 {
+		mode = 0o711
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		return nil, err
+	}
+	p := &proxy{dir: dir, module: module, log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		n: newNginx(bin, dir), stop: make(chan struct{}), firstReady: make(chan struct{}), have: newState()}
+	p.n.readVersion()
+	if err := os.WriteFile(filepath.Join(dir, "route.js"), routeJS, 0o600); err != nil {
+		return nil, err
+	}
+	sock := filepath.Join(dir, "log.sock")
+	_ = os.Remove(sock)
+	pc, err := net.ListenPacket("unixgram", sock)
+	if err != nil {
+		return nil, err
+	}
+	if os.Geteuid() == 0 {
+		_ = os.Chmod(sock, 0o666)
+	}
+	if uc, ok := pc.(*net.UnixConn); ok {
+		_ = uc.SetReadBuffer(1 << 20)
+	}
+	p.rep = newReporter(p.log, p.n, func() *sdk.Client {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.cli
+	})
+	p.n.busy = p.rep.wake
+	go p.rep.read(pc)
+	go p.rep.pump(p.stop)
+	return p, nil
+}
+
+// listenSpecs reads where the handed-over sockets are bound, so that the
+// configuration names exactly those addresses.
+func listenSpecs(ctx context.Context) ([]listenSpec, []*os.File, error) {
+	ls, err := sdk.Listeners(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var specs []listenSpec
+	files := make([]*os.File, 2)
+	for _, l := range ls {
+		if err := checkPlainTCP(l.File); err != nil {
+			return nil, nil, err
+		}
+		fl, err := net.FileListener(l.File)
+		if err != nil {
+			return nil, nil, err
+		}
+		ap, err := netip.ParseAddrPort(fl.Addr().String())
+		_ = fl.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		switch l.Name {
+		case "http":
+			files[0] = l.File
+			specs = append(specs, listenSpec{Addr: ap})
+		case "https":
+			files[1] = l.File
+			specs = append(specs, listenSpec{Addr: ap, TLS: true})
+		}
+	}
+	if files[0] == nil || files[1] == nil {
+		return nil, nil, errors.New("the core did not hand over both http and https")
+	}
+	return specs, files, nil
+}
+
+func writeAtomic(path, text string) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
+	w, ids, err := wanted(t)
+	if err != nil {
+		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cli = sdk.ClientFrom(ctx)
+	if !p.started {
+		ls, files, err := listenSpecs(ctx)
+		if err != nil {
+			return sdk.ProxyApplied{}, err
+		}
+		cp, err := confFor(p.dir, p.module, ls, t)
+		if err != nil {
+			return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
+		}
+		p.ls, p.conf = ls, cp.text()
+		if err := writeAtomic(filepath.Join(p.dir, "nginx.conf"), p.conf); err != nil {
+			return sdk.ProxyApplied{}, err
+		}
+		p.n.files = files
+		p.started = true
+		go p.n.supervise(p.stop, func() {}, p.ready, func(e error) {
+			p.mu.Lock()
+			p.lastErr = e.Error()
+			p.mu.Unlock()
+			p.log.Error("nginx", "error", e.Error())
+		})
+		p.mu.Unlock()
+		select {
+		case <-p.firstReady:
+		case <-time.After(20 * time.Second):
+		case <-ctx.Done():
+		}
+		p.mu.Lock()
+		if p.n.pid.Load() == 0 {
+			return sdk.ProxyApplied{}, errors.New("nginx is not running: " + p.lastErr)
+		}
+	} else {
+		cp, err := confFor(p.dir, p.module, p.ls, t)
+		if err != nil {
+			return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
+		}
+		if txt := cp.text(); txt != p.conf {
+			if err := writeAtomic(filepath.Join(p.dir, "nginx.conf"), txt); err != nil {
+				return sdk.ProxyApplied{}, err
+			}
+			p.conf = txt
+			p.n.signal(syscall.SIGHUP)
+			p.log.Info("configuration changed, nginx reloads")
+		}
+	}
+	began := time.Now()
+	if err := p.push(ctx, w, ids, t.Generation); err != nil {
+		return sdk.ProxyApplied{}, err
+	}
+	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "ms", time.Since(began).Milliseconds())
+	p.want, p.ids, p.gen = w, ids, t.Generation
+	// The start (certificates, the first table, TLS in the client) leaves
+	// heap that is not needed again: give it back once, at the first apply.
+	p.trimmed.Do(func() { go debug.FreeOSMemory() })
+	p.routes, p.backends = len(t.Routes), countBackends(t)
+	return sdk.ProxyApplied{Generation: t.Generation}, nil
+}
+
+func (p *proxy) ready() {
+	p.mu.Lock()
+	if p.want != nil && p.cli != nil {
+		p.have = newState()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := p.push(ctx, p.want, p.ids, p.gen); err != nil {
+			p.lastErr = err.Error()
+			p.log.Error("table not loaded after a start", "error", err.Error())
+		}
+		cancel()
+	}
+	p.mu.Unlock()
+	p.readyOnce.Do(func() { close(p.firstReady) })
+}
+
+func (p *proxy) shutdown() {
+	close(p.stop)
+	p.n.quit()
+}
+
+func (p *proxy) Status(ctx context.Context) (sdk.ProxyStatus, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rep.wake() // the gauges are looked at when the core asks
+	w, o := p.n.workers()
+	return sdk.ProxyStatus{Running: p.n.pid.Load() != 0, Software: "nginx", SoftwareVersion: p.n.version, Generation: p.gen,
+		Since: p.n.since, Routes: p.routes, Backends: p.backends, Workers: w, OldWorkers: o, LastError: p.lastErr}, nil
+}

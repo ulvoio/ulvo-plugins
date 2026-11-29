@@ -1,0 +1,6 @@
+*
+!go.mod
+!go.sum
+!sdk
+!proxy-nginx/cmd
+!proxy-nginx/podos-plugin.toml

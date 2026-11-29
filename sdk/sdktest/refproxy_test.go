@@ -1,0 +1,499 @@
+package sdktest
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/podos-org/podos-plugins/sdk"
+)
+
+// refProxy is a tiny proxy in Go (net/http/httputil) that implements the
+// proxy extension point. It exists to prove the suites on a machine without
+// nginx: a suite that the reference proxy passes is satisfiable, one that it
+// fails on a case is a case that Go's HTTP server cannot meet (see
+// TestReferenceProxyGaps). It is test-only.
+
+type refSnap struct {
+	table sdk.ProxyTable
+	hosts map[string]sdk.ProxyHost
+	byHst map[string][]sdk.ProxyRoute // longest path first
+	certs map[string]*tls.Certificate
+	rr    map[string]*atomic.Uint32
+}
+
+type refProxy struct {
+	dir string
+
+	mu      sync.Mutex
+	started bool
+	snap    atomic.Pointer[refSnap]
+	client  *sdk.Client
+	since   time.Time
+	servers []*http.Server
+	files   []sdk.Listener
+	httpsLn string
+	limits  sdk.ProxyLimits
+	stopped chan struct{}
+
+	inflight sync.Map // route id -> *atomic.Int64
+	linesMu  sync.Mutex
+	lines    []sdk.ProxyLine
+	lastG    map[string]int
+}
+
+func newRefProxy(dir string) *refProxy {
+	return &refProxy{dir: dir, stopped: make(chan struct{}), lastG: map[string]int{}}
+}
+
+func (p *refProxy) gauge(id string) *atomic.Int64 {
+	v, _ := p.inflight.LoadOrStore(id, new(atomic.Int64))
+	return v.(*atomic.Int64)
+}
+
+type refCtx struct{}
+
+type refInfo struct {
+	route  sdk.ProxyRoute
+	snap   *refSnap
+	secure bool
+	client string
+	rid    string
+	cands  []string
+	chosen string
+	limits sdk.ProxyLimits
+	// kill unblocks the read of the visitor's body when the backend breaks:
+	// Go would otherwise wait for the visitor before it reports the error.
+	kill func()
+}
+
+// deadConn tells the request that its backend connection broke.
+type deadConn struct {
+	net.Conn
+	kill func()
+	once sync.Once
+}
+
+func (c *deadConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		c.once.Do(c.kill)
+	}
+	return n, err
+}
+
+func (p *refProxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
+	cl := sdk.ClientFrom(ctx)
+	s := &refSnap{table: t, hosts: map[string]sdk.ProxyHost{}, byHst: map[string][]sdk.ProxyRoute{},
+		certs: map[string]*tls.Certificate{}, rr: map[string]*atomic.Uint32{}}
+	for _, h := range t.Hosts {
+		s.hosts[strings.ToLower(h.Host)] = h
+		if h.TLS != "on" {
+			continue
+		}
+		c, err := cl.ProxyCertificate(ctx, h.Certificate)
+		if err != nil {
+			return sdk.ProxyApplied{}, err
+		}
+		pair, err := tls.X509KeyPair([]byte(c.ChainPEM), []byte(c.PrivateKeyPEM))
+		if err != nil {
+			return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeFailed, "certificate does not load")
+		}
+		s.certs[strings.ToLower(h.Host)] = &pair
+	}
+	for _, r := range t.Routes {
+		h := strings.ToLower(r.Host)
+		s.byHst[h] = append(s.byHst[h], r)
+		s.rr[r.ID] = new(atomic.Uint32)
+	}
+	for _, l := range s.byHst {
+		sort.SliceStable(l, func(i, j int) bool { return len(l[i].Path) > len(l[j].Path) })
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.client = cl
+	if !p.started {
+		p.limits = t.Limits
+		p.snap.Store(s)
+		ls, err := sdk.ListenersIn(ctx, p.dir)
+		if err != nil {
+			return sdk.ProxyApplied{}, err
+		}
+		p.files = ls
+		if err := p.serve(ls); err != nil {
+			return sdk.ProxyApplied{}, err
+		}
+		p.started, p.since = true, time.Now().UTC()
+		go p.flusher()
+	}
+	p.snap.Store(s)
+	return sdk.ProxyApplied{Generation: t.Generation}, nil
+}
+
+func (p *refProxy) Status(ctx context.Context) (sdk.ProxyStatus, error) {
+	s := p.snap.Load()
+	st := sdk.ProxyStatus{Software: "refproxy", SoftwareVersion: "0", Workers: 1}
+	if s == nil {
+		return st, nil
+	}
+	st.Running, st.Generation, st.Since, st.Routes = true, s.table.Generation, p.since, len(s.table.Routes)
+	for _, r := range s.table.Routes {
+		st.Backends += len(r.Backends)
+	}
+	return st, nil
+}
+
+func (p *refProxy) serve(ls []sdk.Listener) error {
+	for _, l := range ls {
+		ln, err := net.FileListener(l.File)
+		if err != nil {
+			return err
+		}
+		secure := l.Name == "https"
+		srv := &http.Server{
+			Handler:           p.handler(secure),
+			ReadHeaderTimeout: time.Duration(p.limits.HeaderTimeoutSeconds) * time.Second,
+			IdleTimeout:       time.Duration(p.limits.IdleTimeoutSeconds) * time.Second,
+			MaxHeaderBytes:    p.limits.HeaderBytes,
+			ErrorLog:          log.New(io.Discard, "", 0),
+		}
+		if secure {
+			p.httpsLn = ln.Addr().String()
+			srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: p.getCert}
+			srv.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: p.limits.HTTP2MaxStreams}
+			go func() { _ = srv.ServeTLS(ln, "", "") }()
+		} else {
+			go func() { _ = srv.Serve(ln) }()
+		}
+		p.servers = append(p.servers, srv)
+	}
+	return nil
+}
+
+func (p *refProxy) getCert(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	s := p.snap.Load()
+	name := strings.ToLower(h.ServerName)
+	if c, ok := s.certs[name]; ok && name != "" {
+		return c, nil
+	}
+	return nil, errors.New("unknown name")
+}
+
+func (p *refProxy) close() {
+	for _, s := range p.servers {
+		_ = s.Close()
+	}
+	for _, l := range p.files {
+		_ = l.File.Close()
+	}
+	close(p.stopped)
+}
+
+func hostOnly(h string) string {
+	if i := strings.LastIndexByte(h, ':'); i >= 0 && !strings.Contains(h[i:], "]") {
+		h = h[:i]
+	}
+	return strings.ToLower(h)
+}
+
+type refRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (r *refRecorder) WriteHeader(c int) {
+	if r.status == 0 {
+		r.status = c
+	}
+	r.ResponseWriter.WriteHeader(c)
+}
+
+func (r *refRecorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = 200
+	}
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += int64(n)
+	return n, err
+}
+
+func (r *refRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+func (p *refProxy) handler(secure bool) http.Handler {
+	var rid atomic.Uint64
+	rp := &httputil.ReverseProxy{
+		Transport: &http.Transport{DisableKeepAlives: true, DialContext: p.dial},
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			info := pr.In.Context().Value(refCtx{}).(*refInfo)
+			out := pr.Out
+			out.URL.Scheme, out.URL.Host, out.Host = "http", "route", pr.In.Host
+			for _, n := range info.snap.table.StripHeaders {
+				out.Header.Del(n)
+			}
+			for k := range out.Header {
+				if strings.Contains(k, "_") || strings.HasPrefix(strings.ToLower(k), "podos-") {
+					delete(out.Header, k)
+				}
+			}
+			out.Header.Set("X-Forwarded-For", info.client)
+			out.Header.Set("X-Forwarded-Host", pr.In.Host)
+			out.Header.Set("X-Forwarded-Proto", map[bool]string{true: "https", false: "http"}[info.secure])
+			out.Header.Set("X-Request-Id", info.rid)
+			if info.route.ToDaemon != "" {
+				out.Header.Set(sdk.HeaderRoute, info.route.ToDaemon)
+				out.Header.Set(sdk.HeaderClient, info.client)
+				out.Header.Set(sdk.HeaderScheme, map[bool]string{true: "https", false: "http"}[info.secure])
+				out.Header.Set("Podos-Request-Id", info.rid)
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			info := resp.Request.Context().Value(refCtx{}).(*refInfo)
+			resp.Header.Del("Server")
+			resp.Header.Del("X-Powered-By")
+			addSecurityHeaders(resp.Header, info)
+			return nil
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// Without this, Go's server waits for the rest of the visitor's
+			// body before it sends the answer.
+			w.Header().Set("Connection", "close")
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snap := p.snap.Load()
+		start := time.Now()
+		for k := range r.Header {
+			if strings.HasPrefix(strings.ToLower(k), "podos-") {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+		}
+		if up := r.Header.Values("Upgrade"); len(up) > 0 && (len(up) != 1 || !strings.EqualFold(strings.TrimSpace(up[0]), "websocket")) {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		host := hostOnly(r.Host)
+		if secure && r.TLS != nil && !strings.EqualFold(r.TLS.ServerName, host) {
+			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+			return
+		}
+		h, ok := snap.hosts[host]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if secure && h.TLS != "on" {
+			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+			return
+		}
+		var route *sdk.ProxyRoute
+		for i, c := range snap.byHst[host] {
+			if strings.HasPrefix(r.URL.Path, c.Path) && !(secure && c.PlainOnly) {
+				route = &snap.byHst[host][i]
+				break
+			}
+		}
+		if route == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if !secure && h.RedirectHTTPS && !route.PlainOnly && !route.AllowPlainHTTP {
+			target := "https://" + host
+			if _, port, _ := net.SplitHostPort(p.httpsLn); port != "" && port != "443" {
+				target += ":" + port
+			}
+			http.Redirect(w, r, target+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			return
+		}
+		if !secure && !route.AllowPlainHTTP && h.TLS == "on" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.ContentLength > route.MaxBodyBytes {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			p.addLine(sdk.ProxyLine{ID: route.ID, Time: start.UTC(), Method: r.Method, Host: host, Path: r.URL.Path, Status: 413,
+				DurationMS: time.Since(start).Milliseconds(), Client: hostOnlyAddr(r.RemoteAddr), RequestID: "req-" + strconv.FormatUint(rid.Add(1), 36)})
+			return
+		}
+		// NopCloser: the transport closes the body when a backend fails, and
+		// Go's server would then wait for the rest of the visitor's body.
+		r.Body = io.NopCloser(http.MaxBytesReader(w, r.Body, route.MaxBodyBytes))
+		g := p.gauge(route.ID)
+		g.Add(1)
+		defer g.Add(-1)
+
+		info := &refInfo{route: *route, snap: snap, secure: secure, rid: "req-" + strconv.FormatUint(rid.Add(1), 36), limits: p.limits}
+		info.client, _, _ = net.SplitHostPort(r.RemoteAddr)
+		rec := &refRecorder{ResponseWriter: w}
+		rc := http.NewResponseController(w)
+		info.kill = func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) }
+		var in int64
+		if r.ContentLength > 0 {
+			in = r.ContentLength
+		}
+		if route.ToDaemon != "" {
+			info.cands = []string{snap.table.DaemonBackend}
+		} else if n := len(route.Backends); n > 0 {
+			first := int(snap.rr[route.ID].Add(1)-1) % n
+			for i := 0; i < n && i < p.limits.DialAttempts; i++ {
+				info.cands = append(info.cands, route.Backends[(first+i)%n].Addr)
+			}
+		}
+		if len(info.cands) == 0 {
+			http.Error(rec, "service unavailable", http.StatusServiceUnavailable)
+		} else {
+			ctx := context.WithValue(r.Context(), refCtx{}, info)
+			rp.ServeHTTP(rec, r.WithContext(ctx))
+		}
+		if rec.status == 0 && r.Header.Get("Upgrade") != "" {
+			rec.status = 101
+		}
+		p.addLine(sdk.ProxyLine{
+			ID: route.ID, Time: start.UTC(), Method: r.Method, Host: host, Path: r.URL.Path, Status: rec.status,
+			DurationMS: time.Since(start).Milliseconds(), BytesIn: in, BytesOut: rec.bytes, Client: info.client,
+			Backend: info.chosen, RequestID: info.rid,
+		})
+	})
+}
+
+// dial tries the candidates of the request in order; nothing has been sent
+// when it fails, so trying the next one is safe.
+func (p *refProxy) dial(ctx context.Context, network, _ string) (net.Conn, error) {
+	info := ctx.Value(refCtx{}).(*refInfo)
+	var last error
+	for _, addr := range info.cands {
+		d := net.Dialer{Timeout: time.Duration(info.limits.DialTimeoutSeconds) * time.Second}
+		c, err := d.DialContext(ctx, network, addr)
+		if err == nil {
+			info.chosen = addr
+			return &deadConn{Conn: c, kill: info.kill}, nil
+		}
+		last = err
+	}
+	return nil, last
+}
+
+func addSecurityHeaders(h http.Header, info *refInfo) {
+	setMissing := func(k, v string) {
+		if _, ok := h[http.CanonicalHeaderKey(k)]; !ok {
+			h.Set(k, v)
+		}
+	}
+	host := hostOnly(info.route.Host)
+	hsts := info.snap.hosts[host].HSTS && info.secure
+	switch info.route.SecurityHeaders {
+	case sdk.HeadersOff:
+	case sdk.HeadersStrict:
+		if hsts {
+			setMissing("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		setMissing("X-Content-Type-Options", "nosniff")
+		setMissing("X-Frame-Options", "DENY")
+		setMissing("Referrer-Policy", "strict-origin-when-cross-origin")
+		setMissing("Cross-Origin-Opener-Policy", "same-origin")
+		setMissing("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+	default:
+		if hsts {
+			setMissing("Strict-Transport-Security", "max-age=31536000")
+		}
+		setMissing("X-Content-Type-Options", "nosniff")
+		setMissing("X-Frame-Options", "SAMEORIGIN")
+		setMissing("Referrer-Policy", "strict-origin-when-cross-origin")
+	}
+}
+
+func (p *refProxy) addLine(l sdk.ProxyLine) {
+	p.linesMu.Lock()
+	p.lines = append(p.lines, l)
+	p.linesMu.Unlock()
+}
+
+// flusher sends the request lines and the gauges every 300 ms.
+func (p *refProxy) flusher() {
+	tk := time.NewTicker(300 * time.Millisecond)
+	defer tk.Stop()
+	for {
+		select {
+		case <-p.stopped:
+			return
+		case <-tk.C:
+		}
+		p.linesMu.Lock()
+		out := p.lines
+		p.lines = nil
+		p.linesMu.Unlock()
+		for _, r := range p.snap.Load().table.Routes {
+			v := int(p.gauge(r.ID).Load())
+			if last, ok := p.lastG[r.ID]; (!ok && v != 0) || (ok && last != v) {
+				p.lastG[r.ID] = v
+				n := v
+				out = append(out, sdk.ProxyLine{ID: r.ID, InFlight: &n})
+			}
+		}
+		if len(out) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = p.client.ProxyRequests(ctx, out)
+			cancel()
+		}
+	}
+}
+
+// refTarget is the reference proxy as a ProxyTarget.
+func refTarget(skip map[string]string) ProxyTarget {
+	return ProxyTarget{
+		Manifest: Manifest{Name: "refproxy", Version: "0.0.1", Protocols: []string{sdk.ProxyProtocol},
+			ExtensionPoints: []string{sdk.ExtProxy}, Capabilities: []string{sdk.CapProxy}},
+		Skip: skip,
+		Start: func(t testing.TB, dir string) func() {
+			p := newRefProxy(dir)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = sdk.RunWith(ctx, sdk.Plugin{Name: "refproxy", Version: "0.0.1", Proxy: p}, sdk.Options{Dir: dir, Log: io.Discard})
+			}()
+			return func() {
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+				}
+				p.close()
+			}
+		},
+	}
+}
+
+// The reference proxy runs both suites. gaps lists what Go's HTTP server
+// cannot do; every entry is a case the real plugins must pass anyway.
+var refGaps = map[string]string{
+	"transfer_encoding_with_content_length_refused": "Go's server accepts both headers and drops Content-Length; a handler cannot see it",
+}
+
+func TestReferenceProxyConformance(t *testing.T) { RunProxyConformance(t, refTarget(refGaps)) }
+func TestReferenceProxyHardening(t *testing.T)   { RunProxyHardening(t, refTarget(refGaps)) }
+
+func hostOnlyAddr(a string) string {
+	h, _, _ := net.SplitHostPort(a)
+	return h
+}
