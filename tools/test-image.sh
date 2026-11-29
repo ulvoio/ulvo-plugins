@@ -17,6 +17,9 @@ dir=${1:?proxy dir}
 arch=${2:?amd64 or arm64}
 image=${3:?image}
 bin=${4:-/usr/sbin/nginx}
+# The adapter the image ships (its entrypoint), named after the folder: the
+# tests start THIS binary; the image has no Go to build another.
+exe=/usr/local/bin/${dir}
 run='Conformance|Hardening'
 root=$(pwd)
 out=$(mktemp -d)
@@ -40,7 +43,7 @@ for pkg in ${pkgs}; do
     --security-opt no-new-privileges --network none \
     --pids-limit 512 --memory 1g \
     -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
-    -e "PODOS_PROXY_BIN=${bin}" \
+    -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=${exe}" \
     --entrypoint "/t/${name}.test" "${image}" \
     -test.run "${run}" -test.v -test.count=1 -test.timeout 10m > "${out}/one.log" 2>&1 || status=1
   cat "${out}/one.log"

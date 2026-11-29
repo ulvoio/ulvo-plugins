@@ -24,6 +24,15 @@ func target(t *testing.T) sdktest.ProxyTarget {
 	if _, err := os.Stat(bin); err != nil {
 		t.Skipf("no nginx at %s", bin)
 	}
+	// An nginx without the njs module (a distribution's own package) cannot
+	// run the plugin: it would exit at every start.
+	mod := os.Getenv("PODOS_PROXY_JS_MODULE")
+	if mod == "" {
+		mod = "/usr/lib/nginx/modules/ngx_http_js_module.so"
+	}
+	if _, err := os.Stat(mod); err != nil {
+		t.Skipf("the nginx at %s has no njs module at %s", bin, mod)
+	}
 	// PODOS_PROXY_EXE names a ready adapter (the footprint is measured on the
 	// binary the image ships, built with its flags).
 	exe := os.Getenv("PODOS_PROXY_EXE")

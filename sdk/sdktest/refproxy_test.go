@@ -282,6 +282,16 @@ func (p *refProxy) handler(secure bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		snap := p.snap.Load()
 		start := time.Now()
+		// Many small header lines pass MaxHeaderBytes; the count is bounded
+		// here (not every Go release bounds it itself).
+		lines := 0
+		for _, v := range r.Header {
+			lines += len(v)
+		}
+		if lines > 200 {
+			http.Error(w, "request header fields too large", http.StatusRequestHeaderFieldsTooLarge)
+			return
+		}
 		for k := range r.Header {
 			if strings.HasPrefix(strings.ToLower(k), "podos-") {
 				http.Error(w, "bad request", http.StatusBadRequest)
