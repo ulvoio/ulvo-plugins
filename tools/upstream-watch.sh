@@ -227,7 +227,9 @@ apply() {
   dir=$1 ver=$2 dig=$3
   valid_version "${ver}" || die "bad version"
   valid_digest "${dig}" || die "bad digest"
-  [ -f "${dir}/UPSTREAM" ] && [ -f "${dir}/Dockerfile" ] || die "${dir} has no UPSTREAM or Dockerfile"
+  if [ ! -f "${dir}/UPSTREAM" ] || [ ! -f "${dir}/Dockerfile" ]; then
+    die "${dir} has no UPSTREAM or Dockerfile"
+  fi
   old=$(upstream_value "${dir}" version)
   valid_version "${old}" || die "UPSTREAM has no valid version="
   tmp=$(mktemp -d)
