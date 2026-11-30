@@ -77,4 +77,7 @@ type ProxyCounters struct {
 	ProxyRequests       uint64 `json:"proxy_requests"`
 	LinesRead           uint64 `json:"lines_read"`
 	LinesLost           uint64 `json:"lines_lost"`
+	// LinesDropped counts request lines the adapter itself dropped (its
+	// pending lines were full, a call failed); zero when it drops none.
+	LinesDropped uint64 `json:"lines_dropped"`
 }

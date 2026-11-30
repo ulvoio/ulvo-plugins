@@ -31,7 +31,7 @@ func TestFilterKeysVisitorText(t *testing.T) {
 		{"visitor BEGIN does not start a skip", strings.Join([]string{fakeBegin, ordinary, lostWarn, busyLine}, "\n"),
 			ordinary + "\n", 1, 1},
 		{"visitor text cannot forge a busy mark", forgedBusy + "\n" + ordinary,
-			forgedBusy + "\n" + ordinary + "\n", 0, 0},
+			ordinary + "\n", 0, 0}, // S13: a visitor line is never copied, only counted
 		{"a real key is swallowed", strings.Join([]string{"-----BEGIN RSA PRIVATE KEY-----", "abc", "def", "-----END RSA PRIVATE KEY-----", ordinary, lostWarn}, "\n"),
 			ordinary + "\n", 0, 1},
 		{"a long real key below the bound", "-----BEGIN PRIVATE KEY-----\n" + body + "-----END PRIVATE KEY-----\n" + ordinary,

@@ -51,15 +51,16 @@ func TestAddAbortedRequestIsA499(t *testing.T) {
 	}
 }
 
-// A datagram cut after the prefix (S9) still counts, and is not sent.
+// A datagram cut after the prefix (S9) counts and, since round 15e (S24), is
+// sent with what could be read: the path cut, or nothing but the prefix.
 func TestAddCutAfterPrefixCounts(t *testing.T) {
 	r := testReporter()
 	pre := `{"id":"r-1","s":503,"d":0.25,"i":120,"o":4096,"b":"s1","h":"a.example","p":"/` + strings.Repeat("x", 100)
 	r.add([]byte(pre))                                                  // cut in the path
 	r.add([]byte(pre[:strings.Index(pre, `"b":"s1"`)+len(`"b":"s1"`)])) // cut right after the last prefix field
 	rs := r.meter.routes["r-1"]
-	if len(r.pend) != 0 || r.drop != 2 {
-		t.Fatalf("pending %d drop %d, want 0 and 2", len(r.pend), r.drop)
+	if len(r.pend) != 2 || r.drop != 0 || r.pend[0].Path != "/"+strings.Repeat("x", 100) || r.pend[0].Host != "a.example" || r.pend[1].Path != "" {
+		t.Fatalf("pending %+v drop %d, want both sent, the first with its cut path", r.pend, r.drop)
 	}
 	if rs.status[4] != 2 || rs.bytesIn != 240 || rs.bytesOut != 8192 || rs.latency[7] != 2 || rs.backends["s1"][0] != 2 || rs.backends["s1"][1] != 2 {
 		t.Fatalf("counted %+v", *rs)

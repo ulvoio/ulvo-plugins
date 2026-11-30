@@ -43,8 +43,9 @@ func TestRealFormatThroughThePrefixScanner(t *testing.T) {
 	f = f[strings.Index(f, "'")+1:]
 	line := func(status, upstream string) string {
 		return strings.NewReplacer("$rid", "r-1", "$status", status, "$request_time", "0.250", "$request_length", "120",
-			"$bytes_sent", "4096", "$upstream_addr", upstream, "$msec", "1.5", "$request_method", "GET", "$host", "a.example",
-			"$request_uri", "/x", "$client", "1.2.3.4", "$request_id", "rid", "$dec", "").Replace(f)
+			"$bytes_sent", "4096", "$upstream_addr", upstream, "$msec", "1.5", "$pd_method", "GET", "$pd_host", "a.example",
+			"$pd_path", "/x", "$client", "1.2.3.4", "$request_id", "rid", "$dec", "", "$pd_reason", "", "$upstream_response_time", "0.010",
+			"$pd_ua", "ua/1", "$pd_rf", "https://ref.example").Replace(f)
 	}
 	rep := adapter.NewReporter(slog.New(slog.NewTextHandler(io.Discard, nil)), func() map[string]int { return nil }, func() *sdk.Client { return nil })
 	rep.Meter().SetTable(sdk.ProxyTable{Routes: []sdk.ProxyRoute{{ID: "r-1",

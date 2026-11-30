@@ -85,6 +85,7 @@ type pfx struct {
 	daemon *backend
 	limits sdk.ProxyLimits
 	served bool
+	skip   map[string]string // ProxyTarget.Skip: also names sub-cases
 }
 
 // defaultStrip is the list of request header names the core sends in
@@ -116,7 +117,7 @@ func newPfx(t *testing.T, tg ProxyTarget) *pfx {
 			stop()
 		}
 	})
-	f := &pfx{t: t, core: core, limits: defaultLimits()}
+	f := &pfx{t: t, core: core, limits: defaultLimits(), skip: tg.Skip}
 	f.daemon = newBackend(t, "daemon", nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

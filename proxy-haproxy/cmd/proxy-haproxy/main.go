@@ -150,6 +150,7 @@ func newProxy(dir, bin string) (*proxy, error) {
 		return p.cli
 	})
 	p.rep.Meter().SetOwn(p.own.read)
+	p.rep.SetReasonFunc(reasonOf)
 	p.h.busy = p.rep.Wake
 	adapter.StartReaper(&p.h.startMu, func() int { return int(p.h.pidCur.Load()) })
 	go p.rep.Read(startFilter{PacketConn: pc, wake: p.rep.Wake})

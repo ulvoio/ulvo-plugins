@@ -271,7 +271,7 @@ func BenchmarkAdd(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		r.add(line)
-		r.pend = r.pend[:0]
+		r.pend, r.pendBytes = r.pend[:0], 0
 	}
 }
 

@@ -25,6 +25,7 @@ func RunProxyConformance(t *testing.T, tg ProxyTarget) {
 	t.Helper()
 	runProxyCases(t, tg, proxyConformanceCases)
 	t.Run("traffic", func(t *testing.T) { RunProxyTraffic(t, tg) })
+	t.Run("access", func(t *testing.T) { RunProxyAccess(t, tg) })
 }
 
 // ProxyConformanceCases lists the names of the cases of RunProxyConformance.
@@ -47,6 +48,7 @@ var proxyConformanceCases = []pcase{
 	{"idle_websocket_outlives_response_timeout", caseIdleWebSocketOutlivesTimeout},
 	{"refused_requests_have_request_lines", caseRefusedRequestsHaveLines},
 	{"body_limit_413", caseBodyLimit},
+	{"body_limit_at_mebibyte_sizes", caseBodyLimitMiB},
 	{"redirect_https_308_flagged_hosts_only", caseRedirect},
 	{"tls_off_host_absent_on_443", caseTLSOff},
 	{"unknown_sni_no_certificate", caseUnknownSNI},

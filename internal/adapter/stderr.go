@@ -12,10 +12,30 @@ import (
 
 var keyMark = []byte("PRIVATE KEY")
 
-// clientMark starts the part of an nginx error line that quotes the visitor.
-// (HAProxy writes its access logs to the log socket, not to stderr, and its
-// stderr lines carry no client address in this configuration.)
-var clientMark = []byte(", client: ")
+// visitorMarks start the part of an nginx error line that quotes the visitor:
+// the client address, then server, request, upstream, host and referrer, in
+// that order. client comes first when there is any; the others are looked for
+// too, for a line that has them without it. (HAProxy writes its access logs to
+// the log socket, not to stderr, and its stderr lines carry no client address
+// in this configuration.)
+var visitorMarks = [][]byte{
+	[]byte(", client: "), []byte(`, request: "`), []byte(`, upstream: "`), []byte(`, host: "`), []byte(`, referrer: "`),
+}
+
+// visitorHead splits a line at its first visitor mark: head is what stands
+// before it (the proxy's own words), visitor tells that there was a mark.
+func visitorHead(line []byte) (head []byte, visitor bool) {
+	cut := -1
+	for _, m := range visitorMarks {
+		if i := bytes.Index(line, m); i >= 0 && (cut < 0 || i < cut) {
+			cut = i
+		}
+	}
+	if cut < 0 {
+		return line, false
+	}
+	return line[:cut], true
+}
 
 // maxKeyLines bounds a key skip: a BEGIN line without its END cuts off after
 // this many lines.
@@ -26,8 +46,7 @@ var (
 	keyEndRe   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 )
 
-func isKeyBegin(line []byte) bool { return keyBeginRe.Match(bytes.TrimSpace(line)) }
-func isKeyEnd(line []byte) bool   { return keyEndRe.Match(bytes.TrimSpace(line)) }
+func isKeyEnd(line []byte) bool { return keyEndRe.Match(bytes.TrimSpace(line)) }
 
 // busyMark is what route.js logs when a route's in-flight count goes from 0 to
 // 1: the adapter polls the counters only after it (or after a request line).
@@ -48,16 +67,54 @@ var (
 // a minute stands for them.
 var lostMark = []byte("send() to syslog failed")
 
-// isLost tells nginx's warning from a line that only repeats the words (a
-// client chooses the text of a request line): the warning has the mark right
-// after "[warn] pid#tid: ", before any ", client: ".
-func isLost(line []byte) bool {
-	i := bytes.Index(line, lostMark)
-	if i < 0 {
+// nginxStart is how every line nginx writes begins. The three marks above are
+// matched only right after it: further on, the text may be a backend's (the
+// text of a bad response header is quoted in an error line).
+const nginxStart = `^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[[a-z]+\] \d+#\d+: (\*\d+ )?`
+
+var (
+	lostRe = regexp.MustCompile(nginxStart + regexp.QuoteMeta(string(lostMark)))
+	busyRe = regexp.MustCompile(nginxStart + regexp.QuoteMeta(string(busyMark)))
+	// the certificate message ends at "no start line", which stands in the head too
+	noCertRe = regexp.MustCompile(nginxStart + regexp.QuoteMeta(string(noCertMark)))
+)
+
+// lineKind is what the head of a line is, by nginx's own start.
+type lineKind int
+
+const (
+	kindOther lineKind = iota
+	kindNoCert
+	kindLost
+	kindBusy
+)
+
+func classify(head []byte) lineKind {
+	switch {
+	case noCertRe.Match(head) && bytes.Contains(head, noStartMark):
+		return kindNoCert
+	case lostRe.Match(head):
+		return kindLost
+	case busyRe.Match(head):
+		return kindBusy
+	}
+	return kindOther
+}
+
+// maxCutLine is the length from which a line without a visitor mark is taken
+// for one nginx cut at its 2,048-byte buffer (its ", client: ..." went with
+// the cut): its text may be a backend's, so it is counted and not copied.
+const maxCutLine = 2040
+
+// startsKey tells a line that opens a key block: the BEGIN line stands at its
+// start, or after nginx's quote of the key (data:).
+func startsKey(line []byte) bool {
+	t := bytes.TrimSpace(line)
+	loc := keyBeginRe.FindIndex(t)
+	if loc == nil || isKeyEnd(t) {
 		return false
 	}
-	head := line[:i]
-	return bytes.Contains(head, []byte("[warn] ")) && !bytes.Contains(head, []byte("client:")) && !bytes.Contains(head, []byte("request:"))
+	return loc[0] == 0 || bytes.Contains(t[:loc[0]], []byte(`"data:`))
 }
 
 // summaryEvery is how often the summaries are written, when a count grew
@@ -76,7 +133,7 @@ var summaryEvery = time.Minute
 func FilterKeys(r io.Reader, w io.Writer, busy, lost func()) {
 	skipping, skipped := false, 0
 	var mu sync.Mutex // guards w and the two counts: the ticker writes too
-	dropped, lostN := 0, 0
+	dropped, lostN, singles := 0, 0, 0
 	write := func(b []byte) {
 		mu.Lock()
 		_, _ = w.Write(b)
@@ -102,6 +159,10 @@ func FilterKeys(r io.Reader, w io.Writer, busy, lost func()) {
 					_, _ = fmt.Fprintf(w, "%d request log lines lost in the last minute (send() to syslog failed)\n", lostN)
 					lostN = 0
 				}
+				if singles > 0 {
+					_, _ = fmt.Fprintf(w, "%d proxy log lines about single requests were not kept in the last minute\n", singles)
+					singles = 0
+				}
 				mu.Unlock()
 			}
 		}
@@ -115,17 +176,48 @@ func FilterKeys(r io.Reader, w io.Writer, busy, lost func()) {
 		sc.Buffer(make([]byte, 0, 4096), 256<<10)
 		for sc.Scan() {
 			line := sc.Bytes()
-			// Everything after ", client: " is a visitor's text (the request
-			// line, the host, the referrer). The marks are looked for in the
-			// head only, and such a line never starts or ends a key skip.
-			head, visitor := line, false
-			if i := bytes.Index(line, clientMark); i >= 0 {
-				head, visitor = line[:i], true
+			// Everything from ", client: " on is a visitor's text (the address,
+			// the request line, the host, the referrer): S13. Such a line is
+			// classified FIRST, from its head only, and is never copied: the key
+			// filter, the lost mark and the busy mark must not see visitor text
+			// (a visitor could latch a skip or fake a count with it), and such a
+			// line never starts or ends a key skip. What the head says is still
+			// recognised and counted (a handshake without a certificate, the lost
+			// mark, the busy mark); every other one is counted into the summary
+			// of single requests.
+			if head, visitor := visitorHead(line); visitor {
+				switch classify(head) {
+				case kindNoCert:
+					mu.Lock()
+					dropped++
+					mu.Unlock()
+				case kindLost:
+					if lost != nil {
+						lost()
+					}
+					mu.Lock()
+					lostN++
+					mu.Unlock()
+				case kindBusy:
+					if busy != nil {
+						busy()
+					}
+				default:
+					mu.Lock()
+					singles++
+					mu.Unlock()
+				}
+				continue
+			}
+			if len(line) >= maxCutLine {
+				mu.Lock()
+				singles++
+				mu.Unlock()
+				continue
 			}
 			named := bytes.Contains(line, keyMark)
+			kind := classify(line)
 			switch {
-			case visitor && named:
-				// dropped as before, as one line
 			case skipping:
 				skipped++
 				switch {
@@ -137,21 +229,21 @@ func FilterKeys(r io.Reader, w io.Writer, busy, lost func()) {
 				}
 			case named:
 				// a real BEGIN line starts the skip; any other mention is one line
-				if isKeyBegin(line) && !isKeyEnd(line) {
+				if startsKey(line) {
 					skipping, skipped = true, 0
 				}
-			case bytes.Contains(head, noCertMark) && bytes.Contains(head, noStartMark):
+			case kind == kindNoCert:
 				mu.Lock()
 				dropped++
 				mu.Unlock()
-			case isLost(head):
+			case kind == kindLost:
 				if lost != nil {
 					lost()
 				}
 				mu.Lock()
 				lostN++
 				mu.Unlock()
-			case bytes.Contains(head, busyMark):
+			case kind == kindBusy:
 				if busy != nil {
 					busy()
 				}

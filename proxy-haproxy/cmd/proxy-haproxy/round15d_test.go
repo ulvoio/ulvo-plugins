@@ -17,7 +17,7 @@ import (
 func TestLogFormatPrefixOrder(t *testing.T) {
 	// f (the termination state) comes before b: a cut line counts from the
 	// prefix, and the 499 rule needs f.
-	keys := []string{`"id":`, `"s":`, `"d":`, `"i":`, `"o":`, `"f":`, `"z":`, `"b":`, `"t":`, `"m":`, `"h":`, `"p":`, `"c":`, `"r":`}
+	keys := []string{`"id":`, `"s":`, `"d":`, `"i":`, `"o":`, `"f":`, `"z":`, `"b":`, `"t":`, `"m":`, `"h":`, `"p":`, `"c":`, `"r":`, `"u":`, `"ua":`, `"rf":`}
 	last := -1
 	for _, k := range keys {
 		i := strings.Index(logFormat, k)
@@ -56,7 +56,8 @@ func realLine(status, term, server string) string {
 	return strings.NewReplacer(
 		"%[var(txn.id),json]", "r-1", "%ST", status, "%Ta", "250", "%U", "120", "%B", "4096", "%ts", term,
 		"%si:%sp", server, "%Ts.%ms", "1.5", "%[var(txn.method),json]", "GET", "%[var(txn.host),json]", "a.example",
-		"%[var(txn.path),json]", "/x", "%[var(txn.client),json]", "1.2.3.4", "%[var(txn.rid),json]", "rid",
+		"%[capture.req.hdr(2),json(utf8s)]", "/x", "%[var(txn.client),json]", "1.2.3.4", "%[var(txn.rid),json]", "rid",
+		"%Tr", "12", "%[capture.req.hdr(0),json(utf8s)]", "curl", "%[capture.req.hdr(1),json(utf8s)]", "https://a.example",
 		"%[var(txn.z),json]", "1").Replace(logFormat)
 }
 
@@ -133,7 +134,8 @@ func TestCutEarlyLineIsDropped(t *testing.T) {
 		l := strings.NewReplacer(
 			"%[var(txn.id),json]", "r-1", "%ST", status, "%Ta", "0", "%U", "120", "%B", "0", "%ts", "--",
 			"%si:%sp", "-:-", "%Ts.%ms", "1.5", "%[var(txn.method),json]", "GET", "%[var(txn.host),json]", "a.example",
-			"%[var(txn.path),json]", long, "%[var(txn.client),json]", "1.2.3.4", "%[var(txn.rid),json]", "rid",
+			"%[capture.req.hdr(2),json(utf8s)]", long, "%[var(txn.client),json]", "1.2.3.4", "%[var(txn.rid),json]", "rid",
+			"%Tr", "-1", "%[capture.req.hdr(0),json(utf8s)]", "curl", "%[capture.req.hdr(1),json(utf8s)]", "-",
 			"%[var(txn.z),json]", z).Replace(logFormat)
 		return []byte(l[:4096])
 	}

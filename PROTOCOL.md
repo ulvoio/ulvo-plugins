@@ -763,10 +763,34 @@ One line for every request that matched a route, sent to
 | `method`, `host`, `path` | `path` without the query string |
 | `status` | the status sent to the visitor |
 | `duration_ms` | total time |
-| `bytes_in`, `bytes_out` | body bytes |
+| `bytes_in`, `bytes_out` | bytes WITH headers, both ways (as in the counter line, 13.11). HAProxy's `%B` is 0 for an answer it makes itself, so `bytes_out` of such a line is 0 |
 | `client` | the visitor's address, without port |
 | `backend` | the `addr` that served it |
-| `request_id` | the `X-Request-Id` sent to the backend |
+| `request_id` | the `X-Request-Id` sent to the backend (the proxy's own, never the visitor's) |
+| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved). A proxy sets a reason only when it can tell it for certain; the core drops any other value |
+| `user_agent` | optional: the `User-Agent` header, cut at 256 bytes (the only header besides `Referer` that is ever sent) |
+| `referer` | optional: the `Referer` header as `scheme://host` only (scheme `http` or `https`, no path, no query); an origin over 128 bytes, or one with user information, gives none |
+| `upstream_ms` | optional: the backend's time to answer, in milliseconds |
+
+The text fields are cut by the plugin at these sizes (bytes, at a character
+boundary): `host` 253, `path` 512, `user_agent` 256, `referer` 128. The
+plugin's shared adapter does the cut and, for `referer`, the reduction to
+`scheme://host` (a proxy may already have done part of it). The
+query string is never sent, in `path` or in `referer`. No other header is
+ever sent. A plugin may leave out `reason`, `user_agent`, `referer` and
+`upstream_ms` (they are `omitempty`). The table does not say which optional
+fields a route keeps: the plugin sends them when it has them and the core
+drops what the route does not keep. A plugin that reads its proxy's log lines uses a read buffer and a log line
+length of 8192 bytes, with the optional text after the fields every line
+needs.
+
+A route of the table has an optional `access`: `all`, `errors` or `off`;
+absent means `all`. It lets the plugin avoid sending: with `off` it sends no
+request line for the route, with `errors` only a line with status 400 or
+above or with a `reason`. The counters of 13.11 count every request in every
+mode. The core applies the settings of the route itself to every line it
+receives (mode, what is kept of the address, which optional fields) and
+does not rely on the plugin having done it.
 
 A gauge line has only `id` and `in_flight`: the requests being served now
 on that route. After the load ends the last gauge of a route is 0. The core
@@ -806,7 +830,7 @@ The proxy line, with no `id`:
 
 ```json
 {"proxy":{"epoch":"k3v9q2","unrouted":[0,0,0,37,0],"unrouted_bytes":[9100,4200],
- "connections_accepted":2210,"proxy_requests":3021,"lines_read":3019,"lines_lost":0}}
+ "connections_accepted":2210,"proxy_requests":3021,"lines_read":3019,"lines_lost":0,"lines_dropped":0}}
 ```
 
 | Field | Meaning |
@@ -817,6 +841,7 @@ The proxy line, with no `id`:
 | `proxy_requests` | the proxy's OWN count of requests (0 if it cannot say) |
 | `lines_read` | request lines the plugin read |
 | `lines_lost` | the proxy's lines that did not reach the plugin (an estimate for a proxy that cannot count them; 0 if it cannot say) |
+| `lines_dropped` | request lines the plugin itself dropped after reading them (its pending lines were full, a call failed); cumulative, 0 if it drops none. Not a new kind of line |
 
 The core keeps the last totals per epoch and route and adds the
 difference, so a lost call loses nothing. A line with a wrong array

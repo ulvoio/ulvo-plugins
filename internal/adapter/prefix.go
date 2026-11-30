@@ -22,11 +22,33 @@ const (
 	hasAll  = hasID | hasStatus | hasDuration | hasIn | hasOut | hasBackend
 )
 
+// The keys after the prefix (the contract at the top of lines.go): kept for
+// the line that is sent, never needed to count it.
+const (
+	hasReason = 1 << (8 + iota)
+	hasT
+	hasM
+	hasH
+	hasC
+	hasR
+	hasUA
+	hasRF
+	hasU
+	hasP
+)
+
 // scanned is the result of scanPrefix.
 type scanned struct {
 	p        Prefix
 	term     []byte // HAProxy's termination state (key "f"), when in the prefix
 	complete bool   // the object's closing brace was reached
+
+	// The raw (still escaped) text of the keys after the prefix, as slices of
+	// the datagram. A value that was cut by the end of the datagram is dropped,
+	// except the path: its beginning is kept (pathCut), so that a long URL
+	// still leaves a line (S24).
+	reason, t, m, h, c, r, ua, rf, u, path []byte
+	pathCut                                bool
 }
 
 // scanPrefix reads the prefix of the JSON object that starts at b[0]. It
@@ -68,6 +90,9 @@ func scanPrefix(b []byte) (s scanned, ok bool) {
 		case '"':
 			v, n, w := scanString(b, pos)
 			if !w {
+				if string(key) == "p" && seen&hasP == 0 {
+					s.path, s.pathCut = b[pos+1:], true
+				}
 				return s, seen&hasAll == hasAll
 			}
 			val, pos = v, n
@@ -101,6 +126,26 @@ func scanPrefix(b []byte) (s scanned, ok bool) {
 			bit = hasBackend
 		case "f":
 			bit = hasTerm
+		case "n":
+			bit = hasReason
+		case "t":
+			bit = hasT
+		case "m":
+			bit = hasM
+		case "h":
+			bit = hasH
+		case "c":
+			bit = hasC
+		case "r":
+			bit = hasR
+		case "ua":
+			bit = hasUA
+		case "rf":
+			bit = hasRF
+		case "u":
+			bit = hasU
+		case "p":
+			bit = hasP
 		}
 		if bit != 0 && seen&bit == 0 {
 			seen |= bit
@@ -119,6 +164,26 @@ func scanPrefix(b []byte) (s scanned, ok bool) {
 				s.p.Backend = lastBackend(val)
 			case hasTerm:
 				s.term = val
+			case hasReason:
+				s.reason = val
+			case hasT:
+				s.t = val
+			case hasM:
+				s.m = val
+			case hasH:
+				s.h = val
+			case hasC:
+				s.c = val
+			case hasR:
+				s.r = val
+			case hasUA:
+				s.ua = val
+			case hasRF:
+				s.rf = val
+			case hasU:
+				s.u = val
+			case hasP:
+				s.path, s.pathCut = val, false
 			}
 		}
 		pos = skipSpace(b, pos)

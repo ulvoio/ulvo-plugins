@@ -529,6 +529,13 @@ func refTarget(skip map[string]string) ProxyTarget {
 // cannot do; every entry is a case the real plugins must pass anyway.
 var refGaps = map[string]string{
 	"transfer_encoding_with_content_length_refused": "Go's server accepts both headers and drops Content-Length; a handler cannot see it",
+	// The reference proxy sends the fields of round 15d only; the access
+	// cases (round 15e) are for the real proxies.
+	"access_line_fields":          "the reference proxy does not send user_agent, referer, upstream_ms",
+	"access_line_long_url":        "the reference proxy has no log line buffer to overrun",
+	"access_line_reasons":         "the reference proxy sets no reason",
+	"access_line_tls_and_hostile": "the reference proxy does not send user_agent and referer",
+	"access_mode_off_and_errors":  "the reference proxy ignores the route's access mode",
 }
 
 func TestReferenceProxyConformance(t *testing.T) { RunProxyConformance(t, refTarget(refGaps)) }

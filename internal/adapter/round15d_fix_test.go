@@ -271,8 +271,9 @@ func TestFlushFailedBatchThenResend(t *testing.T) {
 		f.mu.Lock()
 		before := len(f.calls)
 		f.mu.Unlock()
-		if before != 1 {
-			t.Fatalf("fail %d: %d calls arrived, want 1", failing, before)
+		// a failed call ends the flush (S4): the calls after it are not tried
+		if before != failing-1 {
+			t.Fatalf("fail %d: %d calls arrived, want %d", failing, before, failing-1)
 		}
 		r.flush() // nothing changed, but Resend marked everything
 		f.mu.Lock()
@@ -305,8 +306,9 @@ func TestAddStatusZeroOrUnreadableIsA499(t *testing.T) {
 	if rs.status[3] != 4 || rs.status[4] != 0 {
 		t.Fatalf("status counts %v, want four 4xx (499) and no 5xx", rs.status)
 	}
-	// the two whose JSON is whole are sent as 499; the other two are counted only
-	if len(r.pend) != 2 || r.pend[0].Status != 499 || r.pend[1].Status != 499 {
+	// all four are sent as 499 (round 15e, S24: every counted request leaves a
+	// line, also one whose status the old whole-object parse could not read)
+	if len(r.pend) != 4 || r.pend[0].Status != 499 || r.pend[3].Status != 499 {
 		t.Fatalf("pending %+v", r.pend)
 	}
 }

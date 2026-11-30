@@ -26,6 +26,7 @@ type Prefix struct {
 	BytesIn  int64
 	BytesOut int64
 	Backend  string // the replica's address; empty: the proxy answered itself
+	Reason   string // one of the closed list (sdk.Reasons), or empty; with the status it decides what a route in mode "errors" sends
 }
 
 // Own is what the proxy itself reports, handed in by a func of the adapter at
@@ -57,6 +58,7 @@ type route struct {
 	backends map[string]*[2]uint64 // address to [requests, 5xx] of the table in force
 	old      map[string]*[2]uint64 // the same of the table before it, dropped at the next SetTable
 	dirty    bool
+	access   string // the route's mode of the table in force: "", all, errors or off
 
 	// the line bucket
 	tokens float64
@@ -84,6 +86,7 @@ type seenProxy struct {
 	unrouted [sdk.StatusClasses]uint64
 	unBytes  [2]uint64
 	lines    uint64
+	dropped  uint64
 	own      Own
 }
 
@@ -100,6 +103,7 @@ type Meter struct {
 	unrouted [sdk.StatusClasses]uint64
 	unBytes  [2]uint64 // in, out
 	lines    uint64    // lines read
+	dropped  uint64    // request lines the adapter dropped itself (cumulative)
 	sent     seenProxy
 	ownMax   Own // the highest of each own number reported so far
 	busy     bool
@@ -172,6 +176,7 @@ func (m *Meter) SetTable(t sdk.ProxyTable) {
 			}
 		}
 		rs.old, rs.backends = rs.backends, bs
+		rs.access = tr.Access
 		next[tr.ID] = rs
 	}
 	prev := map[string]*route{}
@@ -223,8 +228,11 @@ func latencyBucket(d time.Duration) int {
 // Observe counts one request, from the prefix of its line. A line with an ID
 // that is not in the table counts as unrouted, like one with no ID, and is
 // not sent. It reports whether the line may be sent on to the core: false when
-// the route's bucket (sdk.LineRate, sdk.LineBurst) is empty (the line is
-// counted in lines_skipped) or the line has no route. It does not allocate.
+// the route's mode is off, or errors and the request was not one (status
+// below 400 and no reason: the counters are the same in every mode and the
+// line is not a loss), when the route's bucket (sdk.LineRate, sdk.LineBurst)
+// is empty (the line is counted in lines_skipped) or the line has no route.
+// It does not allocate.
 func (m *Meter) Observe(p Prefix) (send bool) {
 	now := m.now()
 	m.mu.Lock()
@@ -252,6 +260,14 @@ func (m *Meter) Observe(p Prefix) (send bool) {
 		}
 	}
 	rs.dirty = true
+	switch rs.access {
+	case sdk.AccessOff:
+		return false
+	case sdk.AccessErrors:
+		if p.Status < 400 && p.Reason == "" {
+			return false
+		}
+	}
 	if rs.allow(now) {
 		return true
 	}
@@ -290,6 +306,18 @@ func counterLine(id string, rs *route, now time.Time) sdk.ProxyLine {
 		}
 	}
 	return l
+}
+
+// CountDropped adds n request lines the adapter dropped itself: a line over
+// the byte bound of the pending lines, one it could not read, one in a call
+// that failed. It is the proxy line's lines_dropped (cumulative).
+func (m *Meter) CountDropped(n int) {
+	if n <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.dropped += uint64(n)
+	m.mu.Unlock()
 }
 
 // LinesRead is the number of lines Observe has counted.
@@ -358,7 +386,7 @@ func (m *Meter) Flush() (counters []sdk.ProxyLine, proxy sdk.ProxyLine, ok bool)
 		return 0
 	})
 
-	cur := seenProxy{unrouted: m.unrouted, unBytes: m.unBytes, lines: m.lines, own: o}
+	cur := seenProxy{unrouted: m.unrouted, unBytes: m.unBytes, lines: m.lines, dropped: m.dropped, own: o}
 	if cur.unrouted != m.sent.unrouted || cur.unBytes != m.sent.unBytes || cur.lines != m.sent.lines {
 		m.busy = true
 	}
@@ -369,7 +397,7 @@ func (m *Meter) Flush() (counters []sdk.ProxyLine, proxy sdk.ProxyLine, ok bool)
 	proxy = sdk.ProxyLine{Time: now, Proxy: &sdk.ProxyCounters{
 		Epoch: m.epoch, Unrouted: slices.Clone(cur.unrouted[:]), UnroutedBytes: slices.Clone(cur.unBytes[:]),
 		ConnectionsAccepted: o.ConnectionsAccepted, ProxyRequests: o.ProxyRequests,
-		LinesRead: cur.lines, LinesLost: o.LinesLost,
+		LinesRead: cur.lines, LinesLost: o.LinesLost, LinesDropped: cur.dropped,
 	}}
 	return counters, proxy, true
 }

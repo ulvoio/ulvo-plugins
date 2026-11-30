@@ -186,11 +186,36 @@ func (c confParams) text() string {
   map "$shm:$upstream_http_cross_origin_opener_policy" $o_coop { default ""; "~^s:$" same-origin; }
   map "$shm:$upstream_http_permissions_policy" $o_perm { default ""; "~^s:$" "camera=(), microphone=(), geolocation=(), payment=()"; }
 `)
+	// What the log line holds of a visitor is cut HERE, before it reaches the
+	// socket (round 15e, S8, S9, S24): the path without its query and at 512
+	// bytes ($request_uri would carry the query), the user agent at 256, the
+	// referer reduced to scheme://host (a referer with user information, a
+	// host over 128 bytes or another scheme is empty), the host at 253, the
+	// method at 16. With escape=json the worst line stays under 8192 bytes. The
+	// only headers in the format are User-Agent and Referer.
+	w(`  map $request_uri $pd_path { default ""; "~^(?<pdp>[^?]{0,512})" $pdp; }
+  map $http_user_agent $pd_ua { default ""; "~^(?<pdu>.{0,256})" $pdu; }
+  map $http_referer $pd_rf { default ""; "~*^(?<pdr>https?://[^/?#@]{1,128})(?:[/?#]|$)" $pdr; }
+  map $host $pd_host { default ""; "~^(?<pdh>.{0,253})" $pdh; }
+  map $request_method $pd_method { default ""; "~^(?<pdm>.{1,16})" $pdm; }
+  map $upstream_connect_time $pd_cc { default ok; "" none; "~(^|[ ,:])-$" fail; }
+  map $upstream_header_time $pd_hh { default got; "" none; "~(^|[ ,:])-$" fail; }
+  map "$status:$pd_cc:$pd_hh:$rid" $pd_reason {
+    default "";
+    "~^[123]" "";
+    "~^503:none:none:." no_backend;
+    "~^502:fail:" connect_refused;
+    "~^502:ok:fail:" backend_closed;
+    "~^504:ok:fail:" response_timeout;
+    "~^413:none:" body_too_large;
+  }
+`)
 	// The order is the contract of lines.go (S9): the prefix the Meter counts
-	// from (id, status, duration, bytes in and out, backend) comes before host
-	// and path, so a datagram cut by a long URL still counts. $dec stays last:
-	// it only has to run in the log phase.
-	w(`  log_format podos escape=json '{"id":"$rid","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"b":"$upstream_addr","t":$msec,"m":"$request_method","h":"$host","p":"$request_uri","c":"$client","r":"$request_id","z":"$dec"}';
+	// from (id, status, duration, bytes in and out, backend) comes first, then
+	// the reason, the small fields, and the path LAST of the text, so that a
+	// cut loses only its end. $dec stays last: it only has to run in the log
+	// phase.
+	w(`  log_format podos escape=json '{"id":"$rid","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"b":"$upstream_addr","n":"$pd_reason","t":$msec,"m":"$pd_method","h":"$pd_host","c":"$client","r":"$request_id","u":"$upstream_response_time","ua":"$pd_ua","rf":"$pd_rf","p":"$pd_path","z":"$dec"}';
   access_log syslog:server=unix:%s/log.sock,nohostname,tag=p podos;
 `, c.Dir)
 	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
@@ -219,6 +244,14 @@ func (c confParams) locations() string {
 	att := c.Limits.DialAttempts
 	var tb strings.Builder
 	tw := func(f string, a ...any) { fmt.Fprintf(&tb, f, a...) }
+	// nginx compares Content-Length with the limit of the location it matched
+	// when the request arrives (location /) and again after each rewrite, and
+	// the server's default is 1m: without this line every body over 1 MiB would
+	// be refused with 413 before the tier location (which sets the route's
+	// limit) is reached, and the redirect, 404 and 503 answers would be 413
+	// too. A request answered here is not read: nginx drops the connection
+	// after a bounded lingering close (lingering_time, 30 s).
+	tw("    client_max_body_size 0;\n")
 	for _, a := range actions {
 		tw("    location = /.podos-act/%s { return %d \"%s\\n\"; }\n", a.name, a.code, a.text)
 	}

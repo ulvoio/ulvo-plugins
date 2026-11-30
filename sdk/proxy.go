@@ -123,6 +123,8 @@ type ProxyRoute struct {
 	AllowPlainHTTP         bool           `json:"allow_plain_http"`
 	SecurityHeaders        string         `json:"security_headers"`
 	Wake                   bool           `json:"wake"` // reserved for stage 11; always false
+	// Access is AccessAll, AccessErrors or AccessOff; absent means AccessAll.
+	Access string `json:"access,omitempty"`
 }
 
 // Backend is one ready replica.
@@ -179,7 +181,14 @@ type ProxyLine struct {
 	Client     string    `json:"client,omitempty"`
 	Backend    string    `json:"backend,omitempty"`
 	RequestID  string    `json:"request_id,omitempty"`
-	InFlight   *int      `json:"in_flight,omitempty"`
+	// Reason is one of the Reason* values; UserAgent and Referer (scheme and
+	// host only) are sent only for a route whose settings keep them;
+	// UpstreamMS is the backend's time to answer. All four may be left out.
+	Reason     string `json:"reason,omitempty"`
+	UserAgent  string `json:"user_agent,omitempty"`
+	Referer    string `json:"referer,omitempty"`
+	UpstreamMS int64  `json:"upstream_ms,omitempty"`
+	InFlight   *int   `json:"in_flight,omitempty"`
 	// Counters and Proxy are the counter line and the proxy line (traffic.go).
 	Counters *RouteCounters `json:"counters,omitempty"`
 	Proxy    *ProxyCounters `json:"proxy,omitempty"`

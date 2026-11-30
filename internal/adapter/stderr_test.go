@@ -19,9 +19,9 @@ func TestFilterKeys(t *testing.T) {
 		"abcdef",
 		"-----END PRIVATE KEY-----",
 		"2026/01/01 [emerg] cannot load -----BEGIN EC PRIVATE KEY----- x -----END EC PRIVATE KEY-----",
-		"2026/01/01 [warn] 12#12: *5 js: podos-busy, client: 1.2.3.4",
-		`2026/01/01 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: error:0480006C:PEM routines::no start line:Expecting: TRUSTED CERTIFICATE) while SSL handshaking, client: 127.0.0.1, server: 127.0.0.1:443`,
-		`2026/01/01 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: another reason)`,
+		"2026/01/01 10:00:00 [warn] 12#12: *5 js: podos-busy, client: 1.2.3.4",
+		`2026/01/01 10:00:00 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: error:0480006C:PEM routines::no start line:Expecting: TRUSTED CERTIFICATE) while SSL handshaking, client: 127.0.0.1, server: 127.0.0.1:443`,
+		`2026/01/01 10:00:00 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: another reason)`,
 		"2026/01/01 [warn] two",
 		"",
 	}, "\n")
@@ -31,7 +31,7 @@ func TestFilterKeys(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("busy called %d times, want 1", calls)
 	}
-	if got, want := out.String(), "2026/01/01 [warn] one\n"+`2026/01/01 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: another reason)`+"\n2026/01/01 [warn] two\n"; got != want {
+	if got, want := out.String(), "2026/01/01 [warn] one\n"+`2026/01/01 10:00:00 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: another reason)`+"\n2026/01/01 [warn] two\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// An overlong line does not stop the filter.
@@ -90,7 +90,7 @@ func shortSummary(t *testing.T) {
 
 func TestFilterKeysNoCertSummary(t *testing.T) {
 	shortSummary(t)
-	line := `2026/01/01 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: error:0480006C:PEM routines::no start line)` + "\n"
+	line := `2026/01/01 10:00:00 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: error:0480006C:PEM routines::no start line)` + "\n"
 	pr, pw := io.Pipe()
 	var out lockedBuf
 	fin := make(chan struct{})
@@ -140,7 +140,8 @@ func TestFilterKeysCountsLostLines(t *testing.T) {
 	if strings.Contains(got, "secret") {
 		t.Fatalf("a lost-line warning was copied: %q", got)
 	}
-	if !strings.Contains(got, forged) || summed(got) != 3 || strings.Count(got, "lost in the last minute") < 2 {
+	// S13: the forged line is a visitor line: not copied, counted as a single request
+	if strings.Contains(got, forged) || !strings.Contains(got, "1 proxy log lines about single requests were not kept") || summed(got) != 3 || strings.Count(got, "lost in the last minute") < 2 {
 		t.Fatalf("got %q", got)
 	}
 }

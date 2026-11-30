@@ -67,7 +67,7 @@ func TestTextHasTheRules(t *testing.T) {
 		"backend daemon from routes", "server daemon 10.90.0.1:7891",
 		"http-request del-header x-real-ip", "http-request del-header forwarded", "http-request del-header _ -m sub",
 		"http-request set-header X-Forwarded-For %[var(txn.client)]",
-		"http-request do-log", "log-steps close", "log /run/p/log.sock len 4096 format raw local0", "defaults fdef", "defaults routes",
+		"http-request do-log", "log-steps close", "log /run/p/log.sock len 8192 format raw local0", "defaults fdef", "defaults routes",
 		"http-request return status 400 content-type text/plain string \"bad request\\n\" if { req.hdr_cnt(http2-settings) gt 0 }",
 	} {
 		if !strings.Contains(cfg, want) {

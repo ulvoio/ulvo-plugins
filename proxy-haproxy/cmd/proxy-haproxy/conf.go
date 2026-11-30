@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/podos-org/podos-plugins/sdk"
 )
 
 // listenSpec is one handed-over socket as HAProxy must be told about it.
@@ -66,9 +68,48 @@ const ciphers = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE
 // b: HAProxy cuts a log line at 4096 bytes, and the early line is told by z
 // (startFilter), so a long path must not cut it off. A request no route took
 // has no id: HAProxy writes "-" for a variable that is not set.
+//
+// Round 15e adds u, ua and rf after r (the prefix and the old keys keep their
+// places). u is %Tr, the backend's time to the response headers in
+// milliseconds (-1 when there was none, "-1.0e-3": the adapter reads a
+// negative as absent), written like d. ua and rf are the User-Agent and the
+// Referer, the ONLY headers in any log format (S9: no Authorization, Cookie
+// or X-Forwarded-For). They and the path are not variables but capture slots
+// (capSlotUA, capSlotReferer, capSlotPath: header captures first, then the
+// `http-request capture path` rule, so the slot numbers are the order in the
+// file): a capture cuts to its `len` itself, so the cut is in the proxy, and a
+// capture is allocated only when something is captured. They go through
+// json(utf8s): the plain json converter FAILS on invalid UTF-8 (and on a
+// character above U+FFFF), which a cut in the middle of a character causes;
+// utf8s drops what it cannot decode. An absent header, and the path of a
+// request refused before the capture rule, print "-" (checked for variables on
+// 3.4.8; for captures to be checked): the adapter reads a lone "-" as absent.
+//
+// Worst case of one line (S24, a test computes it): the json converter writes
+// a byte as up to six (a control byte as \u00XX), "/" as two. method 32,
+// host 253, path 512, user agent 256, referer 128 are cut or refused by the
+// proxy (see frontend): 1,181 bytes, at most 7,086 escaped; the rest of the
+// line (prefix with a 64-byte id, a server "[ipv6]:port", client, request id,
+// numbers, keys and punctuation) is 400. Together 7,486 (TestWorstCaseLineFits):
+// inside `log ... len 8192` (sdk.LogLineBytes) with 706 bytes to spare. The referer is
+// cut at 128, not 256: the adapter reduces it to scheme://host and cuts that
+// at 128, and the first 128 bytes of the header give the same result.
 const logFormat = `{"id":"%[var(txn.id),json]","s":%ST,"d":%Ta.0e-3,"i":%U,"o":%B,"f":"%ts","z":"%[var(txn.z),json]","b":"%si:%sp",` +
-	`"t":%Ts.%ms,"m":"%[var(txn.method),json]","h":"%[var(txn.host),json]","p":"%[var(txn.path),json]",` +
-	`"c":"%[var(txn.client),json]","r":"%[var(txn.rid),json]"}`
+	`"t":%Ts.%ms,"m":"%[var(txn.method),json]","h":"%[var(txn.host),json]","p":"%[capture.req.hdr(2),json(utf8s)]",` +
+	`"c":"%[var(txn.client),json]","r":"%[var(txn.rid),json]",` +
+	`"u":%Tr.0e-3,"ua":"%[capture.req.hdr(0),json(utf8s)]","rf":"%[capture.req.hdr(1),json(utf8s)]"}`
+
+// The capture slots the log format reads, and the bounds of the logged text
+// (the SDK's: the contract of PROTOCOL.md 13.10). The referer is cut here at
+// maxLoggedReferer, see logFormat.
+const (
+	capSlotUA      = 0
+	capSlotReferer = 1
+	capSlotPath    = 2
+
+	maxLoggedMethod  = 32
+	maxLoggedReferer = 128
+)
 
 // text builds the files for a model. It is a pure function of its inputs;
 // every value in it was checked by parse.
@@ -141,7 +182,19 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	w := func(format string, a ...any) { fmt.Fprintf(b, format, a...) }
 	r := func(rule string) { w("    %s\n", rule) }
 	name := "fe_" + scheme
-	w("frontend %s from fdef\n    %s\n    log %s len 4096 format raw local0\n    log-steps close\n    log-format '%s'\n", name, bind, l.logSock(), logFormat)
+	// len 8192: HAProxy documents 80 to 65535 for a log's length (checked on
+	// 3.4.8 only when the real proxy runs). The header captures come before
+	// every http-request rule: they are the slots 0 and 1 of the log format.
+	w("frontend %s from fdef\n    %s\n    log %s len %d format raw local0\n    log-steps close\n    log-format '%s'\n", name, bind, l.logSock(), sdk.LogLineBytes, logFormat)
+	w("    capture request header User-Agent len %d\n    capture request header Referer len %d\n", sdk.MaxUserAgentBytes, maxLoggedReferer)
+	// A server was chosen and the connection to it was refused or failed (after
+	// the retries): HAProxy answers 503, nginx 502 (bad gateway), and so does
+	// this: http-after-response rules also run on answers HAProxy makes itself
+	// (configuration manual 4.2, "http-after-response"). The termination state
+	// is "SC" for this and for "no server available" (503, which stays); only
+	// the first has a server (srv_id, the sample "txn.sess_term_state" is
+	// documented for exactly these rules). The body stays the 503 text.
+	w("    http-after-response set-status 502 reason \"Bad Gateway\" if { status 503 } { txn.sess_term_state -m str SC } { srv_id -m found }\n")
 	ret := func(status int, text, cond string) string {
 		return fmt.Sprintf(`http-request return status %d content-type text/plain string "%s\n" %s`, status, text, cond)
 	}
@@ -152,14 +205,24 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// HAProxy drops an "Upgrade: h2c" itself; the header that goes with it is the trace
 	r(ret(400, "bad request", `if { req.hdr_cnt(http2-settings) gt 0 }`))
 	r(`http-request set-var(txn.client) src,regsub(^::ffff:,)`)
-	r(`http-request set-var(txn.method) method,upper`)
-	r(`http-request set-var(txn.path) path`)
+	// A method over 32 bytes is no method: not logged (the core refuses it too).
+	// The length goes through a variable: an ACL on the `method` fetch has its
+	// own match method (meth), so a converter and an operator after it made
+	// HAProxy warn "original matching method 'method' was overwritten" at every
+	// load (checked on 3.4.8 with haproxy -c).
+	r(`http-request set-var(txn.mlen) method,length`)
+	r(fmt.Sprintf(`http-request set-var(txn.method) method,upper if { var(txn.mlen) -m int le %d }`, maxLoggedMethod))
+	// `path` is without the query. The capture cuts it at 512 bytes (slot 2).
+	r(fmt.Sprintf(`http-request capture path len %d`, sdk.MaxPathBytes))
 	r(`http-request set-var(txn.rid) uuid`)
 	for _, n := range m.Strip {
 		r("http-request del-header " + n)
 	}
 	r(`http-request del-header _ -m sub`)
-	r(`http-request set-var(txn.host) req.hdr(host),field(1,:),lower`)
+	// A Host over 253 bytes is no host (a DNS name has at most 253): it is not
+	// set, so it is not logged, and the request gets 404 (421 on TLS). The log
+	// line has a bound that way, with no cut name that could match a route.
+	r(fmt.Sprintf(`http-request set-var(txn.host) req.hdr(host),field(1,:),lower if { req.hdr(host),field(1,:),length le %d }`, sdk.MaxHostBytes))
 	if tls {
 		r(`http-request set-var(txn.sni) ssl_fc_sni,lower`)
 		r(ret(421, "misdirected request", `unless { var(txn.sni),strcmp(txn.host) eq 0 }`))
