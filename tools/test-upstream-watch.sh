@@ -146,7 +146,6 @@ fi
 # ---- HAProxy: the same checks against the saved answers of haproxy.org and the
 # registry. The fixture folder is on 3.4.7; the answers say the newest 3.4 release
 # is 3.4.10 (numeric order, not text order) and its image has D_HNEW.
-D_HOLD=sha256:b9fe316f718d5015c5cfebd8ca019591f3e44656f61d93cb8b59a1028961e530
 D_HNEW=sha256:4444444444444444444444444444444444444444444444444444444444444444
 
 hscenario() {
