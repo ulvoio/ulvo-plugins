@@ -21,6 +21,18 @@ const (
 	maxPending = 10000
 )
 
+// Order of the fields in both log formats (round 15d, S9). The Meter counts
+// from the PREFIX of a datagram, so a line cut by a long URL still counts:
+//
+//	id, status, duration, bytes in, bytes out, backend   (the prefix)
+//	then time, method, host, path, client, request id, termination state
+//
+// Duration is the first byte of the request to the last byte of the response
+// (nginx $request_time, HAProxy %Ta); bytes are with headers (nginx
+// $request_length and $bytes_sent, HAProxy %U and %B). Tracks "ngx" and "hap"
+// change the formats and the parse in this file; the JSON keys below keep
+// their names.
+//
 // logLine is what log_format podos writes (conf.go).
 type logLine struct {
 	T  float64 `json:"t"`
@@ -56,12 +68,13 @@ type Reporter struct {
 	last    map[string]int
 	anyBusy bool // the last poll saw a request in flight
 	cli     func() *sdk.Client
+	meter   *Meter
 }
 
 // NewReporter makes a reporter; gauges returns the in-flight count by route ID (nil when the proxy cannot be asked), cli the core's client (nil before the first apply).
 func NewReporter(log *slog.Logger, gauges func() map[string]int, cli func() *sdk.Client) *Reporter {
 	return &Reporter{log: log, gauges: gauges, soon: make(chan struct{}, 1), full: make(chan struct{}, 1), poke: make(chan struct{}, 1),
-		last: map[string]int{}, cli: cli}
+		last: map[string]int{}, cli: cli, meter: NewMeter(nil, nil)}
 }
 
 // Wake asks the pump for a look at the in-flight counters.
@@ -84,40 +97,65 @@ func (r *Reporter) Read(pc net.PacketConn) {
 	}
 }
 
+// Meter returns the Meter of the reporter: the adapter calls SetTable (just
+// before the proxy takes a new table; again with the old one when the apply
+// fails) and SetOwn (the proxy's own numbers), and reads LinesRead for an
+// estimate of lines lost.
+func (r *Reporter) Meter() *Meter { return r.meter }
+
+// add is the ONE place that calls Meter.Observe: for every datagram, from its
+// prefix, before any bound. The line is then sent on only when Observe says so.
 func (r *Reporter) add(b []byte) {
 	i := bytes.IndexByte(b, '{')
 	if i < 0 {
 		return
 	}
-	var l logLine
-	if json.Unmarshal(b[i:], &l) != nil {
-		// A line cut by the datagram's size (H7): dropped and counted.
+	b = b[i:]
+	sc, ok := scanPrefix(b)
+	if !ok {
+		// Cut before the whole prefix (H7), or not a request line: dropped and
+		// counted in the log.
 		r.mu.Lock()
 		r.drop++
 		r.mu.Unlock()
 		return
 	}
-	if l.ID == "" {
-		return // a request no route took
+	// Aborted before a response: the status nginx gives a client that left (0
+	// or below, or one that could not be read, is no 5xx). HAProxy logs 400 for
+	// a request the client left while its headers were not whole (termination
+	// state CR) and for one it left while the backend worked or its body was
+	// on the way (CH: state C, then H). CD (the client left in the data phase)
+	// keeps its 400: it may be the backend's own. A response already sent (200
+	// and the like) keeps its status.
+	if sc.p.Status <= 0 || (sc.p.Status == 400 && (bytes.HasPrefix(sc.term, []byte("CR")) || bytes.HasPrefix(sc.term, []byte("CH")))) {
+		sc.p.Status = 499
 	}
-	// aborted before a response: the status nginx gives a client that left. A
-	// response already sent (200 and the like) keeps its status.
-	if l.S < 0 || (l.S == 400 && strings.HasPrefix(l.F, "C")) {
-		l.S = 499
+	send := r.meter.Observe(sc.p)
+	// A request was counted: the pump looks at the totals within the second,
+	// whether the line is sent on or not.
+	select {
+	case r.soon <- struct{}{}:
+	default:
 	}
+	if !send {
+		return
+	}
+	var l logLine
+	if !sc.complete || json.Unmarshal(b, &l) != nil {
+		// A line cut after the prefix is counted but has no host and path to
+		// send: dropped and counted in the log.
+		r.mu.Lock()
+		r.drop++
+		r.mu.Unlock()
+		return
+	}
+	l.S = sc.p.Status
 	path := l.P
 	if q := strings.IndexByte(path, '?'); q >= 0 {
 		path = path[:q]
 	}
-	backend := l.B
-	if j := strings.LastIndex(backend, ", "); j >= 0 {
-		backend = backend[j+2:]
-	}
-	if backend == "-" {
-		backend = ""
-	}
 	line := sdk.ProxyLine{ID: l.ID, Time: time.UnixMilli(int64(l.T * 1000)).UTC(), Method: l.M, Host: l.H, Path: path,
-		Status: l.S, DurationMS: int64(l.D * 1000), BytesIn: l.I, BytesOut: l.O, Client: l.C, Backend: backend, RequestID: l.R}
+		Status: l.S, DurationMS: int64(l.D * 1000), BytesIn: l.I, BytesOut: l.O, Client: l.C, Backend: sc.p.Backend, RequestID: l.R}
 	r.mu.Lock()
 	if len(r.pend) >= maxPending {
 		r.drop++
@@ -127,12 +165,6 @@ func (r *Reporter) add(b []byte) {
 	r.pend = append(r.pend, line)
 	n := len(r.pend)
 	r.mu.Unlock()
-	if n == 1 {
-		select {
-		case r.soon <- struct{}{}:
-		default:
-		}
-	}
 	if n >= batchLines {
 		select {
 		case r.full <- struct{}{}:
@@ -200,8 +232,18 @@ func (r *Reporter) flush() bool {
 	if c == nil {
 		return false
 	}
-	lines := r.take()
-	busy := len(lines) > 0
+	// The proxy line and the counter lines go FIRST in the call (S8), the proxy
+	// line before the counters: the core cuts a body at 1 MiB, and the totals
+	// must not be what is cut.
+	counters, proxy, pok := r.meter.Flush()
+	lines := counters
+	if pok {
+		lines = append([]sdk.ProxyLine{proxy}, counters...)
+	}
+	totals := len(lines)
+	pend := r.take()
+	lines = append(lines, pend...)
+	busy := len(pend) > 0 || r.meter.Busy()
 	r.anyBusy = false
 	if cur := r.gauges(); cur != nil {
 		{
@@ -236,7 +278,13 @@ func (r *Reporter) flush() bool {
 		cancel()
 		if err != nil {
 			r.log.Warn("request lines not sent", "lines", k, "error", err.Error())
+			if totals > 0 {
+				// The totals are cumulative: sending them all again at the next
+				// flush loses nothing.
+				r.meter.Resend()
+			}
 		}
+		totals = max(totals-k, 0)
 		lines = lines[k:]
 	}
 	return busy

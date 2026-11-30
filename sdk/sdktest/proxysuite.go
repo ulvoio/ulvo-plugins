@@ -24,6 +24,7 @@ import (
 func RunProxyConformance(t *testing.T, tg ProxyTarget) {
 	t.Helper()
 	runProxyCases(t, tg, proxyConformanceCases)
+	t.Run("traffic", func(t *testing.T) { RunProxyTraffic(t, tg) })
 }
 
 // ProxyConformanceCases lists the names of the cases of RunProxyConformance.

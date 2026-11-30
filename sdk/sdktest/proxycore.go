@@ -52,6 +52,7 @@ type proxyState struct {
 	lines    []sdk.ProxyLine
 	gauges   map[string][]int
 	dropped  int
+	traffic  trafficState
 	handoffs int
 	gen      uint64
 	ops      int
@@ -355,7 +356,19 @@ func (c *Core) proxyRequests(w http.ResponseWriter, body []byte) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, l := range lines {
+	counterPart := true // counter and proxy lines stand first in a call (S8)
+	for i, l := range lines {
+		if l.Counters != nil || l.Proxy != nil {
+			if !counterPart {
+				c.px.traffic.violate("a counter or proxy line stands after a request line")
+			}
+			if l.Proxy != nil && i != 0 {
+				c.px.traffic.violate("the proxy line stands at %d, not first in the call", i)
+			}
+			c.takeCounters(l)
+			continue
+		}
+		counterPart = false
 		if !c.px.routes[l.ID] {
 			c.px.dropped++
 			continue

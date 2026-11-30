@@ -52,12 +52,23 @@ func (f files) cfg() string { return f.Head + f.Backends }
 
 const ciphers = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
 
-// logFormat is one JSON object with the keys of nginx's log_format: t id m h
-// p s d i o c b r. Strings go through the json converter; the duration is
-// written as milliseconds with an exponent, which is the seconds as a JSON
-// number ("1234.0e-3").
-const logFormat = `{"t":%Ts.%ms,"id":"%[var(txn.id),json]","m":"%[var(txn.method),json]","h":"%[var(txn.host),json]","p":"%[var(txn.path),json]",` +
-	`"s":%ST,"d":%Tt.0e-3,"i":%U,"o":%B,"c":"%[var(txn.client),json]","b":"%[srv_name,json]","r":"%[var(txn.rid),json]","f":"%ts","z":"%[var(txn.z),json]"}`
+// logFormat is one JSON object with the keys of nginx's log_format. The
+// PREFIX comes first (round 15d, S9), so a datagram cut by a long URL still
+// counts: id, s, d, i, o, f, z, b; then t, m, h, p, c, r. The termination state
+// f comes before b (the last key of the prefix: a cut line counts only when b
+// is whole), because the 499 rule of the shared parser needs it for a line cut
+// after the prefix. Strings go through
+// the json converter; the duration %Ta (first byte of the request to the last
+// of the response) is written as milliseconds with an exponent, which is the
+// seconds as a JSON number ("1234.0e-3"). i and o are %U and %B (bytes with
+// headers). b is the server's address "ip:port", "-:-" when no server was
+// chosen (the parser maps it to "no backend"). z stands in the prefix, before
+// b: HAProxy cuts a log line at 4096 bytes, and the early line is told by z
+// (startFilter), so a long path must not cut it off. A request no route took
+// has no id: HAProxy writes "-" for a variable that is not set.
+const logFormat = `{"id":"%[var(txn.id),json]","s":%ST,"d":%Ta.0e-3,"i":%U,"o":%B,"f":"%ts","z":"%[var(txn.z),json]","b":"%si:%sp",` +
+	`"t":%Ts.%ms,"m":"%[var(txn.method),json]","h":"%[var(txn.host),json]","p":"%[var(txn.path),json]",` +
+	`"c":"%[var(txn.client),json]","r":"%[var(txn.rid),json]"}`
 
 // text builds the files for a model. It is a pure function of its inputs;
 // every value in it was checked by parse.
@@ -170,7 +181,8 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	}
 	r(`http-request set-var-fmt(txn.rk) "%[var(txn.hk)]%[path]/"`)
 	r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.rk),map_beg(%s) if !{ var(txn.id) -m found } { var(txn.hk) -m found }`, l.mapPath(rm)))
-	r(`http-request set-log-level silent unless { var(txn.id) -m found }`)
+	// No set-log-level silent here (15d): a request no route took (unknown host,
+	// the redirect) is logged with an empty id and counted as unrouted.
 	if !tls {
 		r(fmt.Sprintf(`http-request redirect code 308 location "https://%%[var(txn.host)]%%[pathq]" if { var(txn.hf) -m sub r } !{ var(txn.id),map(%s) -m found }`, l.mapPath("plainok")))
 	}

@@ -29,6 +29,12 @@ type nginx struct {
 	files    []*os.File // the handed-over sockets, kept for every restart
 	hc       *h1.Client // the control socket; every call has its own connection
 	busy     func()     // a request began (route.js said so on nginx's stderr); may be nil
+	// ctlCalls counts the requests the adapter made to the control server since
+	// this nginx started; stub_status counts them too and they are not traffic.
+	ctlCalls atomic.Uint64
+	// logLost counts the warnings nginx wrote for a log line it could not send
+	// to the log socket; it is not reset at a restart (a total that only grows).
+	logLost atomic.Uint64
 
 	version string
 	pid     atomic.Int64 // 0 when not running
@@ -79,6 +85,7 @@ func (n *nginx) start() error {
 	cmd.Stdout, cmd.Stderr = pw, pw
 	adapter.SetPdeathsig(cmd, syscall.SIGQUIT)
 	_ = os.Remove(filepath.Join(n.dir, "ctl.sock"))
+	n.ctlCalls.Store(0) // the new nginx counts its requests from 0
 	// The reaper takes startMu: it must not reap a master that died before
 	// its pid was stored.
 	n.startMu.Lock()
@@ -92,7 +99,7 @@ func (n *nginx) start() error {
 		_ = pr.Close()
 		return err
 	}
-	go func() { adapter.FilterKeys(pr, os.Stderr, n.busy); _ = pr.Close() }()
+	go func() { adapter.FilterKeys(pr, os.Stderr, n.busy, func() { n.logLost.Add(1) }); _ = pr.Close() }()
 	n.since = time.Now()
 	n.done = make(chan struct{})
 	done := n.done
@@ -141,6 +148,7 @@ func (n *nginx) get(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	n.ctlCalls.Add(1) // answered: nginx counted it (a failed dial is not counted)
 	if resp.Status != 200 {
 		return nil, fmt.Errorf("control: HTTP %d", resp.Status)
 	}
@@ -158,6 +166,9 @@ func (n *nginx) post(b setBody) error {
 	ctx, cancel := context.WithTimeout(context.Background(), ctlTimeout)
 	defer cancel()
 	resp, err := n.hc.Do(ctx, h1.MethodPost, "/set", [][2]string{{"Content-Type", "application/json"}}, buf, 512)
+	if err == nil || errors.Is(err, h1.ErrTooLarge) {
+		n.ctlCalls.Add(1) // answered: nginx counted it
+	}
 	if errors.Is(err, h1.ErrTooLarge) {
 		// An error text over the limit: the call failed all the same.
 		return errors.New("control: error answer too large")

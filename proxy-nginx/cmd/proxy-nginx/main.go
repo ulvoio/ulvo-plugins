@@ -57,7 +57,7 @@ type proxy struct {
 	dir, module string
 	log         *slog.Logger
 	n           *nginx
-	rep         *adapter.Reporter
+	rep         *adapter.Reporter // its Meter counts every request line (15d)
 	stop        chan struct{}
 	firstReady  chan struct{}
 	readyOnce   sync.Once
@@ -72,6 +72,7 @@ type proxy struct {
 	want     state
 	ids      []string
 	gen      uint64
+	table    sdk.ProxyTable // the table last applied: the Meter's keys again when a push fails
 	routes   int
 	backends int
 	lastErr  string
@@ -105,14 +106,16 @@ func newProxy(dir, bin, module string) (*proxy, error) {
 	if os.Geteuid() == 0 {
 		_ = os.Chmod(sock, 0o666)
 	}
-	if uc, ok := pc.(*net.UnixConn); ok {
-		_ = uc.SetReadBuffer(1 << 20)
-	}
+	// No SO_RCVBUF here: it has no effect on a Unix datagram socket (measured);
+	// the queue is the sender's SO_SNDBUF and net.unix.max_dgram_qlen. nginx
+	// warns in its error log once for each log line it lost.
 	p.rep = adapter.NewReporter(p.log, p.n.gauges, func() *sdk.Client {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return p.cli
 	})
+	st := &ownStats{get: p.n.get, calls: p.n.ctlCalls.Load, lost: p.n.logLost.Load}
+	p.rep.Meter().SetOwn(st.read)
 	p.n.busy = p.rep.Wake
 	adapter.StartReaper(&p.n.startMu, func() int { return int(p.n.pid.Load()) })
 	go p.rep.Read(pc)
@@ -219,11 +222,16 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 		}
 	}
 	began := time.Now()
+	// nginx takes the new table with the push: the Meter counts by its keys
+	// from here (S7), and by the old table's again when the push fails.
+	oldTable := p.table
+	p.rep.Meter().SetTable(t)
 	if err := p.push(ctx, w, ids, t.Generation); err != nil {
+		p.rep.Meter().SetTable(oldTable)
 		return sdk.ProxyApplied{}, err
 	}
 	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "ms", time.Since(began).Milliseconds())
-	p.want, p.ids, p.gen = w, ids, t.Generation
+	p.want, p.ids, p.gen, p.table = w, ids, t.Generation, t
 	// The start (certificates, the first table, TLS in the client) leaves
 	// heap that is not needed again: give it back once, at the first apply.
 	p.trimmed.Do(func() { go debug.FreeOSMemory() })

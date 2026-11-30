@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/podos-org/podos-plugins/internal/adapter"
@@ -51,12 +52,15 @@ func main() {
 }
 
 type proxy struct {
-	l    layout // the files in force
-	stg  layout // the copy `haproxy -c` checks first
-	log  *slog.Logger
-	h    *haproxy
-	rc   rtClient
-	rep  *adapter.Reporter
+	l   layout // the files in force
+	stg layout // the copy `haproxy -c` checks first
+	log *slog.Logger
+	h   *haproxy
+	rc  rtClient
+	rep *adapter.Reporter
+	// own gives the reporter's Meter the proxy's own numbers (15d); the Meter
+	// itself is rep.Meter(): the reporter calls Observe and Flush, SetTable is ours.
+	own  *ownCounters
 	stop chan struct{}
 
 	op sync.Mutex // serializes applies, reloads and restarts (S2)
@@ -70,10 +74,16 @@ type proxy struct {
 
 	// only under op
 	ls      []listenSpec
-	started bool // a process was started at least once
+	table   sdk.ProxyTable // the table last applied: the Meter's keys again when an apply fails
+	started bool           // a process was started at least once
 	have    snapshot
 	written snapshot
 	dead    bool // a half-applied table may be served: no more applies
+
+	// the servers that left the table but hold connections (leaving.go)
+	leave      map[string]leavingServer
+	leaveTimer *time.Timer
+	leaveGen   uint64
 }
 
 // startFilter turns the early line of a routed request (`http-request do-log`,
@@ -86,13 +96,20 @@ type startFilter struct {
 
 var (
 	earlyStatus = []byte(`"s":-1,`)
-	earlyNoZ    = []byte(`"z":"-"}`) // txn.z is set after do-log: only the early line lacks it (HAProxy prints "-" for an unset variable)
+	earlyNoZ    = []byte(`"z":"-",`)  // txn.z is set after do-log: only the early line lacks it (HAProxy prints "-" for an unset variable); z stands in the prefix so a long path cannot cut it off
+	noID        = []byte(`"id":"-",`) // HAProxy prints "-" for the unset txn.id
+	noIDEmpty   = []byte(`"id":"",`)
 )
 
 // isEarly tells the early line from a close line that also has status -1 (an
-// aborted request), which is a real request line.
+// aborted request), which is a real request line. Only a request a route took
+// reaches `http-request do-log`, so an early line always has an id. A request
+// no route took has no id and never has an early line; its close line, when
+// aborted, has status -1, an unset z and id "-": it is a request line, counted
+// once as unrouted.
 func isEarly(line []byte) bool {
-	return bytes.Contains(line, earlyStatus) && bytes.Contains(line, earlyNoZ)
+	return bytes.Contains(line, earlyStatus) && bytes.Contains(line, earlyNoZ) &&
+		!bytes.Contains(line, noID) && !bytes.Contains(line, noIDEmpty)
 }
 
 func (f startFilter) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -118,20 +135,21 @@ func newProxy(dir, bin string) (*proxy, error) {
 	}
 	l := layout{Dir: dir, Root: filepath.Join(dir, "cfg")}
 	p := &proxy{l: l, stg: layout{Dir: dir, Root: filepath.Join(dir, "stage")}, log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		stop: make(chan struct{}), rc: rtClient{sock: l.sock()}}
+		stop: make(chan struct{}), rc: rtClient{sock: l.sock(), calls: new(atomic.Uint64)}}
+	p.own = &ownCounters{rc: p.rc}
 	p.h = newHaproxy(bin, l)
+	// No SO_RCVBUF here: it has no effect on a Unix datagram socket (measured);
+	// the queue is the sender's SO_SNDBUF and net.unix.max_dgram_qlen.
 	pc, err := net.ListenPacket("unixgram", l.logSock())
 	if err != nil {
 		return nil, err
-	}
-	if uc, ok := pc.(*net.UnixConn); ok {
-		_ = uc.SetReadBuffer(1 << 20)
 	}
 	p.rep = adapter.NewReporter(p.log, p.rc.inflight, func() *sdk.Client {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return p.cli
 	})
+	p.rep.Meter().SetOwn(p.own.read)
 	p.h.busy = p.rep.Wake
 	adapter.StartReaper(&p.h.startMu, func() int { return int(p.h.pidCur.Load()) })
 	go p.rep.Read(startFilter{PacketConn: pc, wake: p.rep.Wake})
@@ -262,6 +280,15 @@ func (p *proxy) apply(ctx context.Context, t sdk.ProxyTable, m *model) (sdk.Prox
 	if err := p.checkStaged(m); err != nil {
 		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeFailed, "%v", err)
 	}
+	// From here the proxy takes the new table: the Meter counts by its keys,
+	// and by the old table's again when the apply fails.
+	oldTable, applied := p.table, false
+	p.rep.Meter().SetTable(t)
+	defer func() {
+		if !applied {
+			p.rep.Meter().SetTable(oldTable)
+		}
+	}()
 	if err := writeFiles(p.l, wf); err != nil {
 		return sdk.ProxyApplied{}, err
 	}
@@ -300,7 +327,13 @@ func (p *proxy) apply(ctx context.Context, t sdk.ProxyTable, m *model) (sdk.Prox
 		keep[id] = true
 	}
 	cleanPEMs(p.l, keep)
-	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "how", how, "ms", time.Since(began).Milliseconds())
+	p.table, applied = t, true
+	// lines_read and proxy_requests: HAProxy's own count of requests against the
+	// log lines the Meter has counted. A gap that grows at an apply means log
+	// lines were lost between HAProxy and the adapter.
+	own := p.own.read()
+	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "how", how, "ms", time.Since(began).Milliseconds(),
+		"proxy_requests", own.ProxyRequests, "lines_read", p.rep.Meter().LinesRead(), "lines_lost", own.LinesLost, "leaving", len(p.leave))
 	p.mu.Lock()
 	p.gen, p.routes, p.backend, p.lastErr = t.Generation, len(m.Routes), countBackends(m), ""
 	p.mu.Unlock()
@@ -333,6 +366,7 @@ func (p *proxy) startFromFiles() error {
 	}
 	p.started = true
 	p.have = p.written
+	p.clearLeaving()
 	return nil
 }
 
@@ -340,6 +374,7 @@ func (p *proxy) startFromFiles() error {
 // finishes its connections and leaves.
 func (p *proxy) reload() error {
 	old := p.h.current()
+	p.own.fold() // the old process's counts reach the base before the new one starts at zero
 	c, err := p.h.begin(p.l.cfg(), old)
 	if err == nil {
 		err = p.waitReady(c)
@@ -348,6 +383,7 @@ func (p *proxy) reload() error {
 		return err
 	}
 	p.have = p.written
+	p.clearLeaving() // the new process is made from the files: no leaving server
 	return nil
 }
 
@@ -357,7 +393,7 @@ func (p *proxy) waitReady(c *child) error {
 		if !c.alive() {
 			return errors.New("haproxy exited at start")
 		}
-		if pid, err := p.rc.pid(); err == nil && pid == c.pid {
+		if in, err := p.own.probe(); err == nil && in.Pid == c.pid {
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)

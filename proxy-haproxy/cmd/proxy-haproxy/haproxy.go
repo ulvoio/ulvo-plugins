@@ -124,7 +124,7 @@ func (h *haproxy) fork(args []string) (*child, error) {
 		_ = pr.Close()
 		return nil, err
 	}
-	go func() { adapter.FilterKeys(pr, os.Stderr, h.busy); _ = pr.Close() }()
+	go func() { adapter.FilterKeys(pr, os.Stderr, h.busy, nil); _ = pr.Close() }()
 	go func() {
 		_ = cmd.Wait()
 		close(c.done)
@@ -158,7 +158,7 @@ func (h *haproxy) runOnce(args []string) error {
 	}
 	_ = pw.Close()
 	logged := make(chan struct{})
-	go func() { adapter.FilterKeys(pr, os.Stderr, nil); _ = pr.Close(); close(logged) }()
+	go func() { adapter.FilterKeys(pr, os.Stderr, nil, nil); _ = pr.Close(); close(logged) }()
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
 	var werr error

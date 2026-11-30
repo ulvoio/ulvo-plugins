@@ -773,6 +773,58 @@ on that route. After the load ends the last gauge of a route is 0. The core
 drops a line whose `id` is not in the table in force, cuts long values and
 bounds the rate; what it drops is counted in the status it shows.
 
+### 13.11 The counter line and the proxy line
+
+Two more kinds of line in the same call, additive in protocol 0.2. They
+carry exact totals: the plugin counts EVERY request that reached it,
+before it drops or bounds any request line. All numbers are cumulative
+since the plugin started and non-negative integers. Send them FIRST in a
+call: the core cuts a body at 1 MiB.
+
+A counter line, for a route whose totals changed:
+
+```json
+{"id":"r-9c1e","counters":{"status":[0,1200,3,40,2],"latency":[310,402,"… 16 numbers"],
+ "bytes_in":812345,"bytes_out":99123456,"by_proxy":2,"lines_skipped":645,
+ "backends":{"10.88.3.7:8080":[610,1],"10.88.3.8:8080":[633,1]}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | the route's `id`, of the table in force or the one before |
+| `status` | exactly 5 numbers: the classes 1xx to 5xx |
+| `latency` | exactly 16 numbers: the buckets with the upper bounds 1, 2.5, 5, 10, 25, 50, 100, 250, 500 ms, 1, 2.5, 5, 10, 30, 60 s and one above 60 s; a request goes into the first bucket whose bound is not below its duration |
+| `bytes_in`, `bytes_out` | bytes with headers, both ways. A proxy may report 0 bytes out for an answer it makes itself (HAProxy's `%B` is 0 for its own 404, 308 and 503 answers), so the total may be lower than what the visitors received; bytes in are always counted |
+| `by_proxy` | requests answered by the proxy with no backend (no replica chosen; a failed dial is that backend's 5xx, not this) |
+| `lines_skipped` | request lines of the route not sent because of the plugin's line bucket (200 a second per route, burst 400) |
+| `backends` | replica `addr` of THIS route to `[requests, 5xx]`; left out when the line would pass 16 KiB; an address that is not a backend of the route is dropped by the core |
+
+The duration is from the first byte of the request to the last byte of the
+response. A client that left before an answer counts as status 499.
+
+The proxy line, with no `id`:
+
+```json
+{"proxy":{"epoch":"k3v9q2","unrouted":[0,0,0,37,0],"unrouted_bytes":[9100,4200],
+ "connections_accepted":2210,"proxy_requests":3021,"lines_read":3019,"lines_lost":0}}
+```
+
+| Field | Meaning |
+|---|---|
+| `epoch` | ONE random value for the whole plugin, set when it starts: 1 to 32 characters of `a-z0-9`. A new epoch is a new baseline from zero; within an epoch a total that falls is refused |
+| `unrouted`, `unrouted_bytes` | the classes (5 numbers) and `[bytes in, bytes out]` of requests no route took; their `Host` is never sent |
+| `connections_accepted` | connections the proxy accepted |
+| `proxy_requests` | the proxy's OWN count of requests (0 if it cannot say) |
+| `lines_read` | request lines the plugin read |
+| `lines_lost` | the proxy's lines that did not reach the plugin (an estimate for a proxy that cannot count them; 0 if it cannot say) |
+
+The core keeps the last totals per epoch and route and adds the
+difference, so a lost call loses nothing. A line with a wrong array
+length, a negative or non-integer number, a bad epoch, or a difference
+larger than the core's bound in one call (10^7 requests, 2x10^9 bytes) is
+refused and counted. Counter lines are sent with the flush that already
+runs, each second while there is traffic; nothing is sent at rest.
+
 ## 14. The proxy conformance suite
 
 `sdktest.RunProxyConformance(t, sdktest.ProxyTarget{...})` runs the real

@@ -9,9 +9,9 @@ import (
 )
 
 func TestEarlyLineIsTold(t *testing.T) {
-	early := `<134>x: {"t":1.5,"id":"r-1","m":"GET","h":"a","p":"/","s":-1,"d":0.0e-3,"i":0,"o":0,"c":"1.2.3.4","b":"-","r":"x","z":"-"}`
-	closed := `<134>x: {"t":1.5,"id":"r-1","m":"GET","h":"a","p":"/","s":-1,"d":5.0e-3,"i":0,"o":0,"c":"1.2.3.4","b":"s1","r":"x","z":"1"}`
-	ok := `<134>x: {"t":1.5,"id":"r-1","m":"GET","h":"a","p":"/","s":200,"d":5.0e-3,"i":0,"o":0,"c":"1.2.3.4","b":"s1","r":"x","z":"1"}`
+	early := `<134>x: {"id":"r-1","s":-1,"d":0.0e-3,"i":0,"o":0,"f":"----","z":"-","b":"-:-","t":1.5,"m":"GET","h":"a","p":"/","c":"1.2.3.4","r":"x"}`
+	closed := `<134>x: {"id":"r-1","s":-1,"d":5.0e-3,"i":0,"o":0,"f":"CH--","z":"1","b":"s1","t":1.5,"m":"GET","h":"a","p":"/","c":"1.2.3.4","r":"x"}`
+	ok := `<134>x: {"id":"r-1","s":200,"d":5.0e-3,"i":0,"o":0,"f":"----","z":"1","b":"s1","t":1.5,"m":"GET","h":"a","p":"/","c":"1.2.3.4","r":"x"}`
 	for _, tc := range []struct {
 		name, line string
 		want       bool
@@ -24,7 +24,7 @@ func TestEarlyLineIsTold(t *testing.T) {
 
 func TestZIsSetAfterDoLog(t *testing.T) {
 	cfg := mustParse(t, testTable()).text(layout{Dir: "/run/p", Root: "/run/p/cfg"}, testListeners(), true).cfg()
-	if !strings.Contains(cfg, `"z":"%[var(txn.z),json]"}`) {
+	if !strings.Contains(cfg, `"z":"%[var(txn.z),json]","b":`) {
 		t.Error("the log format has no z field")
 	}
 	if !strings.Contains(cfg, "    http-request do-log\n    http-request set-var(txn.z) int(1)\n") {

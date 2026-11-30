@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podos-org/podos-plugins/internal/adapter"
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
@@ -52,10 +53,11 @@ type refProxy struct {
 	linesMu  sync.Mutex
 	lines    []sdk.ProxyLine
 	lastG    map[string]int
+	meter    *adapter.Meter // counts every request, like the adapter of the real plugins
 }
 
 func newRefProxy(dir string) *refProxy {
-	return &refProxy{dir: dir, stopped: make(chan struct{}), lastG: map[string]int{}}
+	return &refProxy{dir: dir, stopped: make(chan struct{}), lastG: map[string]int{}, meter: adapter.NewMeter(nil, nil)}
 }
 
 func (p *refProxy) gauge(id string) *atomic.Int64 {
@@ -121,6 +123,7 @@ func (p *refProxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplie
 	for _, l := range s.byHst {
 		sort.SliceStable(l, func(i, j int) bool { return len(l[i].Path) > len(l[j].Path) })
 	}
+	p.meter.SetTable(t)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.client = cl
@@ -314,7 +317,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 		}
 		h, ok := snap.hosts[host]
 		if !ok {
-			http.NotFound(w, r)
+			p.countUnrouted(w, r, start)
 			return
 		}
 		if secure && h.TLS != "on" {
@@ -329,7 +332,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 			}
 		}
 		if route == nil {
-			http.NotFound(w, r)
+			p.countUnrouted(w, r, start)
 			return
 		}
 		if !secure && h.RedirectHTTPS && !route.PlainOnly && !route.AllowPlainHTTP {
@@ -362,9 +365,13 @@ func (p *refProxy) handler(secure bool) http.Handler {
 		rec := &refRecorder{ResponseWriter: w}
 		rc := http.NewResponseController(w)
 		info.kill = func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) }
-		var in int64
+		// bytes with headers, as the real proxies count them (about)
+		in := int64(len(r.Method) + len(r.RequestURI) + len(r.Host) + 20)
+		for k, v := range r.Header {
+			in += int64(len(k) + 4 + len(strings.Join(v, ", ")))
+		}
 		if r.ContentLength > 0 {
-			in = r.ContentLength
+			in += r.ContentLength
 		}
 		if route.ToDaemon != "" {
 			info.cands = []string{snap.table.DaemonBackend}
@@ -437,10 +444,23 @@ func addSecurityHeaders(h http.Header, info *refInfo) {
 	}
 }
 
+// addLine counts the request and keeps the line when the Meter lets it pass.
 func (p *refProxy) addLine(l sdk.ProxyLine) {
+	if !p.meter.Observe(adapter.Prefix{ID: l.ID, Status: l.Status, Duration: time.Duration(l.DurationMS) * time.Millisecond,
+		BytesIn: l.BytesIn, BytesOut: l.BytesOut, Backend: l.Backend}) {
+		return
+	}
 	p.linesMu.Lock()
 	p.lines = append(p.lines, l)
 	p.linesMu.Unlock()
+}
+
+// countUnrouted answers 404 for a host or path no route took and counts it.
+func (p *refProxy) countUnrouted(w http.ResponseWriter, r *http.Request, start time.Time) {
+	rec := &refRecorder{ResponseWriter: w}
+	http.NotFound(rec, r)
+	p.meter.Observe(adapter.Prefix{Status: 404, Duration: time.Since(start),
+		BytesIn: int64(len(r.Method) + len(r.RequestURI) + len(r.Host) + 20), BytesOut: rec.bytes})
 }
 
 // flusher sends the request lines and the gauges every 300 ms.
@@ -453,8 +473,14 @@ func (p *refProxy) flusher() {
 			return
 		case <-tk.C:
 		}
+		// the proxy line, then the counter lines, first in the call (S8)
+		cs, px, pok := p.meter.Flush()
+		out := cs
+		if pok {
+			out = append([]sdk.ProxyLine{px}, cs...)
+		}
 		p.linesMu.Lock()
-		out := p.lines
+		out = append(out, p.lines...)
 		p.lines = nil
 		p.linesMu.Unlock()
 		for _, r := range p.snap.Load().table.Routes {

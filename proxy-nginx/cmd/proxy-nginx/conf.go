@@ -186,11 +186,16 @@ func (c confParams) text() string {
   map "$shm:$upstream_http_cross_origin_opener_policy" $o_coop { default ""; "~^s:$" same-origin; }
   map "$shm:$upstream_http_permissions_policy" $o_perm { default ""; "~^s:$" "camera=(), microphone=(), geolocation=(), payment=()"; }
 `)
-	w(`  log_format podos escape=json '{"t":$msec,"id":"$rid","m":"$request_method","h":"$host","p":"$request_uri","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"c":"$client","b":"$upstream_addr","r":"$request_id","z":"$dec"}';
+	// The order is the contract of lines.go (S9): the prefix the Meter counts
+	// from (id, status, duration, bytes in and out, backend) comes before host
+	// and path, so a datagram cut by a long URL still counts. $dec stays last:
+	// it only has to run in the log phase.
+	w(`  log_format podos escape=json '{"id":"$rid","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"b":"$upstream_addr","t":$msec,"m":"$request_method","h":"$host","p":"$request_uri","c":"$client","r":"$request_id","z":"$dec"}';
   access_log syslog:server=unix:%s/log.sock,nohostname,tag=p podos;
 `, c.Dir)
 	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
-	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n  }\n")
+	// stub_status only here: this server listens on a Unix socket, never on a port.
+	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n    location = /stub { stub_status; }\n  }\n")
 	var httpL, httpsL *listenSpec
 	for i := range c.Listeners {
 		if c.Listeners[i].TLS {

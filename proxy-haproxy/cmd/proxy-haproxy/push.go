@@ -35,6 +35,11 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 	} else if pid, err := rc.pid(); err != nil || pid != cur.pid {
 		return errors.New("the runtime socket is not the current process's")
 	}
+	// Servers that left earlier and held connections: try to delete them now.
+	p.retryLeaving()
+	if p.leavingTooOld() {
+		return errNeedReload
+	}
 	hc, wc := have.m.certHosts(), want.m.certHosts()
 	for _, id := range slices.Sorted(maps.Keys(wc)) {
 		if old, ok := hc[id]; ok {
@@ -61,6 +66,13 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 		}
 		for _, s := range nr.Backends {
 			if oldSrv[s.Name] {
+				continue
+			}
+			// Back while still leaving: it still exists in the process.
+			if was, err := p.reviveLeaving(id, s); was {
+				if err != nil {
+					return err
+				}
 				continue
 			}
 			if err := rc.runOK("add server r_"+id+"/"+s.Name+" "+s.Addr, "New server registered."); err != nil {
@@ -95,20 +107,20 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 			if keep[s.Name] {
 				continue
 			}
-			be := "r_" + id + "/" + s.Name
-			if err := rc.runOK("set server "+be+" state maint", ""); err != nil {
-				return err
-			}
 			// A server in maintenance takes no new request; the ones in
 			// flight are never cut (a download may run for minutes).
-			// HAProxy deletes a server only without connections: a few
-			// tries for requests that end at once, then one reload, whose
-			// old process finishes what is in flight.
-			if err := delServer(rc, be); err != nil {
+			// HAProxy deletes a server only without connections: it stays
+			// leaving until then (leaving.go), with no reload.
+			if err := p.retire(id, s); err != nil {
 				return err
 			}
 		}
 		if !kept {
+			// A backend cannot be deleted while a server exists in it: a
+			// route that goes away with a leaving server needs a reload.
+			if p.leavingIn(id) {
+				return errNeedReload
+			}
 			if err := rc.runOK("unpublish backend r_"+id, "Backend unpublished."); err != nil {
 				return err
 			}

@@ -164,9 +164,10 @@ type ProxyCertificate struct {
 }
 
 // Line is one line of the requests call. With Method set it is a request
-// line; with only ID and InFlight it is a gauge.
+// line; with only ID and InFlight it is a gauge; with ID and Counters it is
+// a route's counter line; with only Proxy it is the proxy line (no ID).
 type ProxyLine struct {
-	ID         string    `json:"id"`
+	ID         string    `json:"id,omitempty"`
 	Time       time.Time `json:"time,omitzero"`
 	Method     string    `json:"method,omitempty"`
 	Host       string    `json:"host,omitempty"`
@@ -179,6 +180,9 @@ type ProxyLine struct {
 	Backend    string    `json:"backend,omitempty"`
 	RequestID  string    `json:"request_id,omitempty"`
 	InFlight   *int      `json:"in_flight,omitempty"`
+	// Counters and Proxy are the counter line and the proxy line (traffic.go).
+	Counters *RouteCounters `json:"counters,omitempty"`
+	Proxy    *ProxyCounters `json:"proxy,omitempty"`
 }
 
 // ProxyProvider implements the proxy extension point (protocol 0.2).
