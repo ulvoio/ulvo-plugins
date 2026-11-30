@@ -282,6 +282,11 @@ func (p *refProxy) handler(secure bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		snap := p.snap.Load()
 		start := time.Now()
+		// Go drops Content-Length when Transfer-Encoding is there; the
+		// connection is closed after the answer (RFC 9112 6.3).
+		if len(r.TransferEncoding) > 0 {
+			w.Header().Set("Connection", "close")
+		}
 		// Many small header lines pass MaxHeaderBytes; the count is bounded
 		// here (not every Go release bounds it itself).
 		lines := 0

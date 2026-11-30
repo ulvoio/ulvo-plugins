@@ -1,4 +1,4 @@
-package main
+package adapter
 
 import (
 	"bytes"
@@ -23,7 +23,7 @@ func TestFilterKeys(t *testing.T) {
 	}, "\n")
 	var out bytes.Buffer
 	calls := 0
-	filterKeys(strings.NewReader(in), &out, func() { calls++ })
+	FilterKeys(strings.NewReader(in), &out, func() { calls++ })
 	if calls != 1 {
 		t.Fatalf("busy called %d times, want 1", calls)
 	}
@@ -32,7 +32,7 @@ func TestFilterKeys(t *testing.T) {
 	}
 	// An overlong line does not stop the filter.
 	out.Reset()
-	filterKeys(strings.NewReader(strings.Repeat("x", 300<<10)+"\nafter\n"), &out, nil)
+	FilterKeys(strings.NewReader(strings.Repeat("x", 300<<10)+"\nafter\n"), &out, nil)
 	if !strings.Contains(out.String(), "after\n") {
 		t.Fatalf("nothing after the long line: %d bytes", out.Len())
 	}
@@ -47,7 +47,7 @@ func TestFilterKeysNoCertSummary(t *testing.T) {
 	now = func() time.Time { calls++; return time.Unix(1000, 0).Add(time.Duration(calls-1) * 40 * time.Second) }
 	defer func() { now = old }()
 	var out bytes.Buffer
-	filterKeys(strings.NewReader(line+line+line), &out, nil)
+	FilterKeys(strings.NewReader(line+line+line), &out, nil)
 	if got, want := out.String(), "3 TLS handshakes for a name without a certificate in the last minute\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

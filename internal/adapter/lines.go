@@ -1,4 +1,7 @@
-package main
+// Package adapter holds what the proxy adapters share: the request-line pump,
+// the reaper, parent-death, the checks of handed-over sockets and the stderr
+// filter.
+package adapter
 
 import (
 	"bytes"
@@ -32,14 +35,18 @@ type logLine struct {
 	C  string  `json:"c"`
 	B  string  `json:"b"`
 	R  string  `json:"r"`
+	// F is HAProxy's termination state (%ts), absent for nginx. Its first
+	// character is C when the client closed the connection: HAProxy then logs
+	// status 400 (or -1) for a request the client simply left.
+	F string `json:"f"`
 }
 
-// reporter reads the request lines nginx sends to the datagram socket and
+// Reporter reads the request lines the proxy sends to the datagram socket and
 // sends them, with the in-flight gauges, to the core: one goroutine reads,
 // one sends; nothing per route.
-type reporter struct {
+type Reporter struct {
 	log     *slog.Logger
-	n       *nginx
+	gauges  func() map[string]int // route ID to requests in flight; nil: the proxy did not answer
 	mu      sync.Mutex
 	pend    []sdk.ProxyLine
 	drop    int
@@ -51,20 +58,22 @@ type reporter struct {
 	cli     func() *sdk.Client
 }
 
-func newReporter(log *slog.Logger, n *nginx, cli func() *sdk.Client) *reporter {
-	return &reporter{log: log, n: n, soon: make(chan struct{}, 1), full: make(chan struct{}, 1), poke: make(chan struct{}, 1),
+// NewReporter makes a reporter; gauges returns the in-flight count by route ID (nil when the proxy cannot be asked), cli the core's client (nil before the first apply).
+func NewReporter(log *slog.Logger, gauges func() map[string]int, cli func() *sdk.Client) *Reporter {
+	return &Reporter{log: log, gauges: gauges, soon: make(chan struct{}, 1), full: make(chan struct{}, 1), poke: make(chan struct{}, 1),
 		last: map[string]int{}, cli: cli}
 }
 
-// wake asks the pump for a look at the in-flight counters.
-func (r *reporter) wake() {
+// Wake asks the pump for a look at the in-flight counters.
+func (r *Reporter) Wake() {
 	select {
 	case r.poke <- struct{}{}:
 	default:
 	}
 }
 
-func (r *reporter) read(pc net.PacketConn) {
+// Read parses the datagrams of JSON request lines from pc until it fails.
+func (r *Reporter) Read(pc net.PacketConn) {
 	buf := make([]byte, 4096)
 	for {
 		n, _, err := pc.ReadFrom(buf)
@@ -75,14 +84,26 @@ func (r *reporter) read(pc net.PacketConn) {
 	}
 }
 
-func (r *reporter) add(b []byte) {
+func (r *Reporter) add(b []byte) {
 	i := bytes.IndexByte(b, '{')
 	if i < 0 {
 		return
 	}
 	var l logLine
-	if json.Unmarshal(b[i:], &l) != nil || l.ID == "" {
-		return // cut line, or a request no route took
+	if json.Unmarshal(b[i:], &l) != nil {
+		// A line cut by the datagram's size (H7): dropped and counted.
+		r.mu.Lock()
+		r.drop++
+		r.mu.Unlock()
+		return
+	}
+	if l.ID == "" {
+		return // a request no route took
+	}
+	// aborted before a response: the status nginx gives a client that left. A
+	// response already sent (200 and the like) keeps its status.
+	if l.S < 0 || (l.S == 400 && strings.HasPrefix(l.F, "C")) {
+		l.S = 499
 	}
 	path := l.P
 	if q := strings.IndexByte(path, '?'); q >= 0 {
@@ -120,11 +141,11 @@ func (r *reporter) add(b []byte) {
 	}
 }
 
-// pump sends a second after the first new line or after a request began, and
+// Pump sends a second after the first new line or after a request began, and
 // goes on every second while something is in flight. At rest it has no timer
 // at all: the process sleeps in the kernel until a line, a "request began"
 // mark from nginx or the status hook wakes it.
-func (r *reporter) pump(stop <-chan struct{}) {
+func (r *Reporter) Pump(stop <-chan struct{}) {
 	var t *time.Timer
 	var tc <-chan time.Time // nil: no timer armed
 	arm := func() {
@@ -160,7 +181,7 @@ func (r *reporter) pump(stop <-chan struct{}) {
 	}
 }
 
-func (r *reporter) take() []sdk.ProxyLine {
+func (r *Reporter) take() []sdk.ProxyLine {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pend
@@ -174,7 +195,7 @@ func (r *reporter) take() []sdk.ProxyLine {
 
 // flush sends what is pending and the gauges that changed; it reports
 // whether something was in flight or sent.
-func (r *reporter) flush() bool {
+func (r *Reporter) flush() bool {
 	c := r.cli()
 	if c == nil {
 		return false
@@ -182,13 +203,11 @@ func (r *reporter) flush() bool {
 	lines := r.take()
 	busy := len(lines) > 0
 	r.anyBusy = false
-	if b, err := r.n.get("/inflight"); err == nil {
-		var cur map[string]float64
-		if json.Unmarshal(b, &cur) == nil {
+	if cur := r.gauges(); cur != nil {
+		{
 			now := time.Now().UTC()
 			seen := map[string]bool{}
-			for id, f := range cur {
-				v := int(f)
+			for id, v := range cur {
 				seen[id] = true
 				if v != 0 {
 					busy, r.anyBusy = true, true

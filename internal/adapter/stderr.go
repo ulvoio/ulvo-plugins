@@ -1,4 +1,4 @@
-package main
+package adapter
 
 import (
 	"bufio"
@@ -31,13 +31,13 @@ const noCertEvery = time.Minute
 // now is the clock of the summary line (a test replaces it).
 var now = time.Now
 
-// filterKeys copies nginx's diagnostics to w, except every line that names a
+// FilterKeys copies nginx's diagnostics to w, except every line that names a
 // private key and, after a BEGIN line, everything up to the matching END line:
 // nginx prints the text of a key it cannot load. A busy mark is not copied: it
 // calls busy (which may be nil). The line of a handshake without a certificate
 // is not copied either. A line too long for the buffer is dropped,
 // never passed on.
-func filterKeys(r io.Reader, w io.Writer, busy func()) {
+func FilterKeys(r io.Reader, w io.Writer, busy func()) {
 	skipping := false
 	dropped := 0
 	var first time.Time

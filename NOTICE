@@ -2,3 +2,33 @@ Podos
 Copyright 2026 podos.org
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The proxy plugin images carry third-party software. Each is the unchanged
+binary of the project's official Docker image, copied by digest into a FROM
+scratch image together with the libraries it loads and their licence texts
+(under /usr/share/licenses). The exact release and image digest of each are in
+proxy-<name>/UPSTREAM.
+
+proxy-haproxy (the official haproxy:<version>-alpine image, version in
+proxy-haproxy/UPSTREAM):
+- HAProxy, GNU General Public License version 2 or later (the library parts
+  LGPL 2.1), unchanged binary. Source of the exact release:
+  https://www.haproxy.org/download/<line>/src/haproxy-<version>.tar.gz
+  (for example https://www.haproxy.org/download/3.4/src/haproxy-3.4.8.tar.gz);
+  the project is at https://www.haproxy.org/ and
+  https://github.com/haproxy/haproxy. The Podos adapter that starts it is a
+  separate program under the Apache License 2.0; it loads no Lua script and
+  links no HAProxy code.
+- OpenSSL, Apache License 2.0 (OpenSSL 3.x), https://www.openssl.org/source/
+  (the version Alpine ships in that image: https://git.alpinelinux.org/aports).
+- PCRE2, BSD 3-Clause with the PCRE2 exemption, https://github.com/PCRE2Project/pcre2
+- Lua, MIT licence, https://www.lua.org/ftp/ (the library HAProxy is built
+  with; no script of ours is loaded).
+- musl libc, MIT licence, https://musl.libc.org/releases.html
+
+proxy-nginx (the official nginx image, version in proxy-nginx/UPSTREAM):
+- nginx, 2-clause BSD licence, https://nginx.org/download/ (source of the
+  exact release), with the njs module (2-clause BSD, https://github.com/nginx/njs)
+  and the shared libraries the binary loads (OpenSSL, PCRE2, zlib and the C
+  library of the Debian image, each under its own licence in
+  /usr/share/doc/<package>/copyright of that image).

@@ -1,8 +1,7 @@
 name: upstream-watch
 
 # Every day: asks the nginx project for its newest STABLE release (and
-# HAProxy's project for its newest release of the LTS line we follow, once
-# proxy-haproxy/ exists), and the digest of the official image (Docker Hub
+# HAProxy's project for its newest release of the LTS line we follow), and the digest of the official image (Docker Hub
 # library/nginx, the image index) for it. It reads the Dockerfile's one
 # "FROM ...@sha256:... AS upstream" line; the Go build stage is never touched.
 #   - UPSTREAM behind: a pull request changes UPSTREAM and the Dockerfile's

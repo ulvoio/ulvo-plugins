@@ -1,0 +1,8 @@
+*
+!go.mod
+!go.sum
+!sdk
+!internal
+!proxy-haproxy/cmd
+!proxy-haproxy/licenses
+!proxy-haproxy/podos-plugin.toml

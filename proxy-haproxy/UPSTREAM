@@ -1,0 +1,8 @@
+# The official HAProxy image this plugin is built from (the 3.4 LTS line, alpine
+# variant: FROM haproxy:<version>-alpine). The daily watch moves version and
+# digest together; the digest is that of the image index of that tag.
+# binary= is the proxy program inside the plugin image (tools/test-image.sh).
+# 3.4.9 is on haproxy.org but its image is not published yet (2026-11-30).
+version=3.4.8
+digest=sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7
+binary=/usr/local/sbin/haproxy

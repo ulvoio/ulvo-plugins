@@ -3,7 +3,9 @@ package sdktest
 import (
 	"bufio"
 	"context"
+	"crypto/sha1"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -41,10 +43,23 @@ type pcase struct {
 	run  func(t *testing.T, f *pfx)
 }
 
+// replacements maps a replacing case to the case it stands in for. A
+// replacing case runs only when the plugin lists the replaced case in Skip
+// (the skip is then not a plain gap: the replacing case says what the proxy
+// does instead); otherwise it is skipped.
+var replacements = map[string]string{
+	"transfer_encoding_with_content_length_framed_once": "transfer_encoding_with_content_length_refused",
+}
+
 func runProxyCases(t *testing.T, tg ProxyTarget, cases []pcase) {
 	t.Helper()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if old, ok := replacements[c.name]; ok {
+				if _, skipped := tg.Skip[old]; !skipped {
+					t.Skipf("replaces %s, which this plugin does not skip", old)
+				}
+			}
 			if why, ok := tg.Skip[c.name]; ok {
 				t.Skipf("known gap of this plugin: %s", why)
 			}
@@ -83,7 +98,7 @@ var defaultStrip = []string{
 
 func defaultLimits() sdk.ProxyLimits {
 	return sdk.ProxyLimits{
-		HeaderBytes: 65536, HeaderTimeoutSeconds: 10, IdleTimeoutSeconds: 120,
+		HeaderBytes: 32768, HeaderTimeoutSeconds: 10, IdleTimeoutSeconds: 120,
 		BodyIdleTimeoutSeconds: 60, DialTimeoutSeconds: 5, DialAttempts: 3, HTTP2MaxStreams: 32,
 	}
 }
@@ -253,7 +268,11 @@ func (b *backend) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer conn.Close()
-		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		// RFC 6455 section 4.2.2: a proxy that checks the handshake (HAProxy
+		// does) rejects a 101 without the matching accept value.
+		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+			base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
 		_ = brw.Flush()
 		_, _ = io.Copy(conn, brw)
 		return

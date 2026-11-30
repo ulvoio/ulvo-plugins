@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/podos-org/podos-plugins/internal/adapter"
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
@@ -56,7 +57,7 @@ type proxy struct {
 	dir, module string
 	log         *slog.Logger
 	n           *nginx
-	rep         *reporter
+	rep         *adapter.Reporter
 	stop        chan struct{}
 	firstReady  chan struct{}
 	readyOnce   sync.Once
@@ -107,15 +108,15 @@ func newProxy(dir, bin, module string) (*proxy, error) {
 	if uc, ok := pc.(*net.UnixConn); ok {
 		_ = uc.SetReadBuffer(1 << 20)
 	}
-	p.rep = newReporter(p.log, p.n, func() *sdk.Client {
+	p.rep = adapter.NewReporter(p.log, p.n.gauges, func() *sdk.Client {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return p.cli
 	})
-	p.n.busy = p.rep.wake
-	startReaper(p.n)
-	go p.rep.read(pc)
-	go p.rep.pump(p.stop)
+	p.n.busy = p.rep.Wake
+	adapter.StartReaper(&p.n.startMu, func() int { return int(p.n.pid.Load()) })
+	go p.rep.Read(pc)
+	go p.rep.Pump(p.stop)
 	return p, nil
 }
 
@@ -129,7 +130,7 @@ func listenSpecs(ctx context.Context) ([]listenSpec, []*os.File, error) {
 	var specs []listenSpec
 	files := make([]*os.File, 2)
 	for _, l := range ls {
-		if err := checkPlainTCP(l.File); err != nil {
+		if err := adapter.CheckPlainTCP(l.File); err != nil {
 			return nil, nil, err
 		}
 		fl, err := net.FileListener(l.File)
@@ -260,7 +261,7 @@ func (p *proxy) shutdown() {
 func (p *proxy) Status(ctx context.Context) (sdk.ProxyStatus, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.rep.wake() // the gauges are looked at when the core asks
+	p.rep.Wake() // the gauges are looked at when the core asks
 	w, o := p.n.workers()
 	return sdk.ProxyStatus{Running: p.n.pid.Load() != 0, Software: "nginx", SoftwareVersion: p.n.version, Generation: p.gen,
 		Since: p.n.since, Routes: p.routes, Backends: p.backends, Workers: w, OldWorkers: o, LastError: p.lastErr}, nil

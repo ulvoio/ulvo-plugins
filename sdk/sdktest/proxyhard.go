@@ -29,6 +29,7 @@ var proxyHardeningCases = []pcase{
 	{"tls_1_0_and_1_1_refused", hardTLSVersions},
 	{"no_version_in_server_or_error_pages", hardNoVersion},
 	{"transfer_encoding_with_content_length_refused", hardTEandCL},
+	{"transfer_encoding_with_content_length_framed_once", hardTEandCLFramedOnce},
 	{"doubled_host_refused", hardDoubledHost},
 	{"header_name_with_underscore_dropped", hardUnderscore},
 	{"oversized_header_refused", hardOversizedHeader},

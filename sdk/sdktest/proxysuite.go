@@ -59,6 +59,7 @@ var proxyConformanceCases = []pcase{
 	{"security_headers_off", caseHeadersOff},
 	{"security_headers_application_value_wins", caseHeadersAppWins},
 	{"server_and_powered_by_removed", caseServerRemoved},
+	{"head_within_limit_accepted", caseHeadWithinLimit},
 }
 
 func caseHelloAndStatus(t *testing.T, f *pfx) {

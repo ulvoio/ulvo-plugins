@@ -17,8 +17,11 @@
 #       before use. Other FROM lines (the Go build stage) are never touched.
 #
 # The proxy folder holds:
-#   UPSTREAM    two lines: version=1.30.8 and digest=sha256:... (the digest of
-#               the image INDEX of the official image's tag for that version)
+#   UPSTREAM    version=1.30.8 and digest=sha256:... (the digest of the image
+#               INDEX of the official image's tag for that version), and
+#               binary=<the proxy's program in the plugin image>, read by
+#               tools/test-image.sh. apply changes the first two lines only;
+#               comments and binary= stay.
 #   Dockerfile  one line of the official image, by digest, ending "AS upstream":
 #               FROM nginx@sha256:... AS upstream
 #               A tag is optional (nginx:1.30.8@sha256:...); its text after the
@@ -234,7 +237,12 @@ apply() {
   valid_version "${old}" || die "UPSTREAM has no valid version="
   tmp=$(mktemp -d)
   trap 'rm -rf "${tmp}"' EXIT
-  printf 'version=%s\ndigest=%s\n' "${ver}" "${dig}" > "${tmp}/UPSTREAM"
+  # The comment lines and the binary= line stay as they are; only version= and
+  # digest= change.
+  sed -e "s/^version=.*/version=${ver}/" -e "s/^digest=.*/digest=${dig}/" \
+    "${dir}/UPSTREAM" > "${tmp}/UPSTREAM"
+  [ "$(grep -c "^version=${ver}\$" "${tmp}/UPSTREAM")" = 1 ] || die "UPSTREAM has not exactly one version= line"
+  [ "$(grep -c "^digest=${dig}\$" "${tmp}/UPSTREAM")" = 1 ] || die "UPSTREAM has not exactly one digest= line"
   # Only the FROM line of the stage "upstream" changes (the version in its tag,
   # when it has one, and the digest). The Go build stage's FROM is never touched.
   sed -E "/${UPSTREAM_FROM}/ { s/:${old}/:${ver}/; s/@sha256:[0-9a-f]{64}/@${dig}/; }" \

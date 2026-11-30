@@ -7,8 +7,9 @@
 #
 #   tools/test-image.sh <proxy-dir> <amd64|arm64> <image> [<proxy-binary-in-image>]
 #
-# The default proxy binary is /usr/sbin/nginx of the plugin image (the official
-# nginx binary copied into the FROM scratch image by the Dockerfile).
+# The proxy binary is the binary= line of <proxy-dir>/UPSTREAM (/usr/sbin/nginx,
+# /usr/local/sbin/haproxy): the official binary copied into the FROM scratch
+# image by the Dockerfile.
 # Run from the repository root with Go and Docker. Fails when no test matching
 # Conformance or Hardening ran (a misspelt name must not pass).
 set -eu
@@ -16,7 +17,17 @@ set -eu
 dir=${1:?proxy dir}
 arch=${2:?amd64 or arm64}
 image=${3:?image}
-bin=${4:-/usr/sbin/nginx}
+# The proxy's program in the image: the folder's UPSTREAM line binary=, unless a
+# fourth argument names it.
+bin=${4:-}
+if [ -z "${bin}" ]; then
+  [ -f "${dir}/UPSTREAM" ] || { echo "test-image: ${dir}/UPSTREAM not found" >&2; exit 1; }
+  bin=$(sed -n 's/^binary=//p' "${dir}/UPSTREAM" | head -n 1)
+  case "${bin}" in
+    /*) ;;
+    *) echo "test-image: ${dir}/UPSTREAM has no binary=<absolute path> line" >&2; exit 1 ;;
+  esac
+fi
 # The adapter the image ships (its entrypoint), named after the folder: the
 # tests start THIS binary; the image has no Go to build another.
 exe=/usr/local/bin/${dir}

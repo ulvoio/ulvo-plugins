@@ -1,19 +1,21 @@
-package main
+package adapter
 
 import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 )
 
-// startReaper makes the adapter a proper process 1: a child it did not start
+// StartReaper makes the adapter a proper process 1 (mu is held while a child is
+// started, keep gives the pid of the proxy master): a child it did not start
 // (an nginx worker whose master was killed) becomes its child and stays a
 // zombie until somebody waits for it. On every SIGCHLD the zombies that are
 // not nginx's master are waited for. The master is left to exec's own Wait,
 // which needs its status. Outside a container (a test) the adapter is not
 // process 1 and this does nothing.
-func startReaper(n *nginx) {
+func StartReaper(mu sync.Locker, keep func() int) {
 	if os.Getpid() != 1 {
 		return
 	}
@@ -21,9 +23,9 @@ func startReaper(n *nginx) {
 	signal.Notify(ch, syscall.SIGCHLD)
 	go func() {
 		for range ch {
-			n.startMu.Lock()
-			reapZombies(int(n.pid.Load()))
-			n.startMu.Unlock()
+			mu.Lock()
+			reapZombies(keep())
+			mu.Unlock()
 		}
 	}()
 }

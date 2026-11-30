@@ -1,4 +1,4 @@
-package main
+package adapter
 
 import (
 	"errors"
@@ -7,16 +7,17 @@ import (
 	"syscall"
 )
 
-// A parent that dies hard takes nginx down gracefully with it. The signal is
+// SetPdeathsig makes sig reach the child when this process dies (a hard death
+// stops the proxy gracefully, with the proxy's own quit signal). The signal is
 // tied to the thread that starts the child: the supervisor locks its thread.
-func setPdeathsig(c *exec.Cmd) {
-	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGQUIT}
+func SetPdeathsig(c *exec.Cmd, sig syscall.Signal) {
+	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: sig}
 }
 
-// checkPlainTCP refuses a socket nginx cannot inherit: Go makes listeners
+// CheckPlainTCP refuses a socket nginx cannot inherit: Go makes listeners
 // MPTCP sockets by default, and nginx opens its own socket for the address
 // instead (two listeners, the visitor's connections never accepted).
-func checkPlainTCP(f *os.File) error {
+func CheckPlainTCP(f *os.File) error {
 	rc, err := f.SyscallConn()
 	if err != nil {
 		return err

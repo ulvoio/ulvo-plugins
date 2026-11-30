@@ -1,15 +1,16 @@
 name: proxy-image
 
 # Builds, tests, scans, publishes and signs the plugin image of every proxy-*
-# folder that has a Dockerfile (proxy-nginx now, proxy-haproxy later: a new
-# folder needs no change here).
+# folder that has a Dockerfile (proxy-nginx, proxy-haproxy: a new folder needs
+# no change here).
 #
 # What each folder's Dockerfile must give (build context: the repository root):
-#   - every FROM pinned BY DIGEST (proxy-nginx: golang for the adapter, and the
-#     project's official nginx image as the stage "upstream"; the final image
-#     is FROM scratch, USER 101:101, so it brings no shell and no user file);
-#   - the proxy binary at /usr/sbin/nginx (PODOS_PROXY_BIN of the tests; the
-#     tests are found by the names Conformance and Hardening).
+#   - every FROM pinned BY DIGEST (golang for the adapter, and the project's
+#     official image as the stage "upstream"; the final image is FROM scratch,
+#     USER 101:101, so it brings no shell and no user file);
+#   - the proxy binary at the path of the binary= line of <folder>/UPSTREAM
+#     (PODOS_PROXY_BIN of the tests, read by tools/test-image.sh; the tests are
+#     found by the names Conformance and Hardening).
 #
 # arm64 is OFF until the repository variable BUILD_ARM64 is "true" (Settings >
 # Secrets and variables > Actions > Variables). GitHub's hosted arm64 runners

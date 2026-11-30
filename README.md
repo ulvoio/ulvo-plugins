@@ -15,6 +15,11 @@ one. Plugins and SDK are versioned together for now.
 - `sdk/sdktest/` - a fake Podos core and the conformance suite, so you can
   build and test a plugin without a Podos server.
 - `template/` - a small working plugin to copy.
+- `proxy-nginx/` - the proxy plugin built on the official nginx image (the
+  stable line), the default proxy.
+- `proxy-haproxy/` - the proxy plugin built on the official HAProxy image (the
+  3.4 LTS line, alpine): the same contract and tests, a different engine.
+  Both images are `FROM scratch`, pinned by digest in `proxy-*/UPSTREAM`.
 - `index.json` - the official plugin index (format 1, no plugins yet).
 - `PROTOCOL.md` - a copy of the protocol; the source is in the Podos project.
 

@@ -92,7 +92,7 @@ expect line-patch line=1.32 line_action=issue action=update version=1.30.9 "dige
 # golang line stays as it was.
 scenario apply
 sh "${script}" apply "${tmp}/apply/proxy-nginx" 1.30.8 "${D_NEW}"
-want_up=$(printf 'version=1.30.8\ndigest=%s\n' "${D_NEW}")
+want_up=$(printf 'version=1.30.8\ndigest=%s\nbinary=/usr/sbin/nginx\n' "${D_NEW}")
 got_up=$(cat "${tmp}/apply/proxy-nginx/UPSTREAM")
 want_df=$(sed "s/${D_OLD}/${D_NEW}/" "${here}/testdata/proxy-nginx/Dockerfile")
 got_df=$(cat "${tmp}/apply/proxy-nginx/Dockerfile")
@@ -142,5 +142,84 @@ if WATCH_FIXTURES="${tmp}/noupstream/fx" sh "${script}" check "${tmp}/noupstream
 else
   echo "ok   check refuses a Dockerfile without the upstream stage"
 fi
+
+# ---- HAProxy: the same checks against the saved answers of haproxy.org and the
+# registry. The fixture folder is on 3.4.7; the answers say the newest 3.4 release
+# is 3.4.10 (numeric order, not text order) and its image has D_HNEW.
+D_HOLD=sha256:b9fe316f718d5015c5cfebd8ca019591f3e44656f61d93cb8b59a1028961e530
+D_HNEW=sha256:4444444444444444444444444444444444444444444444444444444444444444
+
+hscenario() {
+  mkdir -p "${tmp}/$1"
+  cp -R "${here}/testdata/fx" "${tmp}/$1/fx"
+  mkdir -p "${tmp}/$1/proxy-haproxy"
+  cp "${here}/testdata/proxy-haproxy/UPSTREAM" "${here}/testdata/proxy-haproxy/Dockerfile" "${tmp}/$1/proxy-haproxy/"
+}
+
+hexpect() {
+  name=$1
+  shift
+  out=$(WATCH_FIXTURES="${tmp}/${name}/fx" sh "${script}" check "${tmp}/${name}/proxy-haproxy" 2>&1) || {
+    echo "FAIL ${name}: the script failed: ${out}"
+    fail=1
+    return
+  }
+  for want in "$@"; do
+    if ! printf '%s\n' "${out}" | grep -Fxq "${want}"; then
+      echo "FAIL ${name}: missing '${want}' in:"
+      printf '%s\n' "${out}"
+      fail=1
+      return
+    fi
+  done
+  echo "ok   ${name}"
+}
+
+hscenario haproxy-update
+hexpect haproxy-update action=update version=3.4.10 "digest=${D_HNEW}" "followed=haproxy LTS 3.4"
+
+# The project has 3.4.10, its image does not exist yet: wait.
+hscenario haproxy-wait
+rm "${tmp}/haproxy-wait/fx/manifest-3.4.10-alpine.txt"
+hexpect haproxy-wait action=wait
+
+# A new LTS line (3.6; 3.5 is not LTS): reported only, the followed line goes on.
+hscenario haproxy-line
+cp "${tmp}/haproxy-line/fx/haproxy-download-newline.html" "${tmp}/haproxy-line/fx/haproxy-download.html"
+hexpect haproxy-line line=3.6 line_action=issue action=update version=3.4.10
+hscenario haproxy-noline
+hexpect haproxy-noline action=update
+if WATCH_FIXTURES="${tmp}/haproxy-noline/fx" sh "${script}" check "${tmp}/haproxy-noline/proxy-haproxy" | grep -q '^line='; then
+  echo "FAIL haproxy-noline: a line was reported for 3.5 (not an LTS line)"
+  fail=1
+else
+  echo "ok   haproxy: an odd line is not reported"
+fi
+
+# apply keeps the comment, the binary= line and the tag's variant.
+hscenario haproxy-apply
+sh "${script}" apply "${tmp}/haproxy-apply/proxy-haproxy" 3.4.10 "${D_HNEW}"
+want_up=$(printf '# fixture\nversion=3.4.10\ndigest=%s\nbinary=/usr/local/sbin/haproxy\n' "${D_HNEW}")
+got_up=$(cat "${tmp}/haproxy-apply/proxy-haproxy/UPSTREAM")
+if [ "${got_up}" = "${want_up}" ] &&
+  grep -Fxq "FROM haproxy:3.4.10-alpine@${D_HNEW} AS upstream" "${tmp}/haproxy-apply/proxy-haproxy/Dockerfile" &&
+  grep -Fxq "FROM golang:1.26.0@${D_GO} AS build" "${tmp}/haproxy-apply/proxy-haproxy/Dockerfile"; then
+  echo "ok   haproxy apply keeps binary= and the variant"
+else
+  echo "FAIL haproxy apply:"
+  echo "${got_up}"
+  grep '^FROM' "${tmp}/haproxy-apply/proxy-haproxy/Dockerfile"
+  fail=1
+fi
+
+# The real UPSTREAM files of the repository carry an absolute binary= path.
+for f in "${here}"/../proxy-*/UPSTREAM; do
+  if sed -n 's/^binary=//p' "${f}" | head -n 1 | grep -Eq '^/[^ ]+$'; then
+    echo "ok   $(basename "$(dirname "${f}")")/UPSTREAM has binary="
+  else
+    echo "FAIL ${f} has no binary=<absolute path>"
+    fail=1
+  fi
+done
 
 exit "${fail}"

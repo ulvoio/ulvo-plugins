@@ -153,7 +153,11 @@ func (c confParams) text() string {
 	w("load_module %s;\nevents { worker_connections 8192; }\nhttp {\n", c.Module)
 	w("  server_tokens off;\n  default_type text/plain;\n  sendfile off;\n  ignore_invalid_headers on;\n  underscores_in_headers off;\n")
 	w("  client_body_temp_path %[1]s/tmp/cb; proxy_temp_path %[1]s/tmp/pt; fastcgi_temp_path %[1]s/tmp/fc; uwsgi_temp_path %[1]s/tmp/uw; scgi_temp_path %[1]s/tmp/sc;\n", c.Dir)
-	w("  client_header_buffer_size 4k;\n  large_client_header_buffers 4 %dk;\n", max(l.HeaderBytes/4096, 1)*1)
+	// One large buffer of header_bytes: a request line or a header line cannot be
+	// longer than it, and a head that does not fit the 4k buffer goes on in that one
+	// buffer (not a second one). The real bound for the whole head is therefore
+	// about header_bytes plus the 4k first buffer; nginx has no exact total limit.
+	w("  client_header_buffer_size 4k;\n  large_client_header_buffers 1 %dk;\n", max(l.HeaderBytes/1024, 4))
 	w("  client_header_timeout %ds;\n  client_body_timeout %ds;\n  send_timeout %ds;\n  keepalive_timeout %ds;\n  keepalive_requests 1000;\n",
 		l.HeaderTimeoutSeconds, l.BodyIdleTimeoutSeconds, l.BodyIdleTimeoutSeconds, l.IdleTimeoutSeconds)
 	w("  http2_max_concurrent_streams %d;\n  proxy_connect_timeout %ds;\n  proxy_send_timeout %ds;\n", l.HTTP2MaxStreams, l.DialTimeoutSeconds, l.BodyIdleTimeoutSeconds)

@@ -1,0 +1,13 @@
+kind = "proxy"
+name = "proxy-haproxy"
+version = "0.1.0"
+description = "HAProxy as the public proxy of the server (map files, runtime socket, no Lua)"
+protocols = ["0.2"]
+extension_points = ["proxy"]
+capabilities = ["proxy"]
+egress = []
+
+[proxy]
+software = "haproxy"
+software_version = "3.4.8"
+features = []

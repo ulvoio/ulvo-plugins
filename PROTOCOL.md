@@ -660,7 +660,7 @@ reload is allowed only when the listeners or the global limits change.
 | `operation_id` | string | as section 5 |
 | `generation` | number | increases with every table; echoed in the answer |
 | `daemon_backend` | string | `host:port` of the Podos daemon's backend listener |
-| `limits.header_bytes` | number | largest request line plus headers, and the largest URI; over it the request is refused |
+| `limits.header_bytes` | number | largest request line plus headers, and the largest URI; over it the request is refused. The core sends 32768 for every proxy, and a head of about 30 KiB must be accepted |
 | `limits.header_timeout_seconds` | number | a client must finish its headers in this time |
 | `limits.idle_timeout_seconds` | number | idle keep-alive connection |
 | `limits.body_idle_timeout_seconds` | number | no body bytes from the client for this long |
@@ -813,9 +813,17 @@ starts a fresh plugin.
 | `security_headers_off` | no header added in `off` |
 | `security_headers_application_value_wins` | the application's own values pass unchanged |
 | `server_and_powered_by_removed` | the application's `Server` and `X-Powered-By` are removed |
+| `head_within_limit_accepted` | with `header_bytes` at 32768, a head of about 30 KiB (one long header value, and separately six headers adding up to it) is accepted and arrives intact, on HTTP/1.1 and HTTP/2 |
 
 A plugin that cannot pass a case lists it in `ProxyTarget.Skip` with the
 reason; every such entry is a known gap, not a pass.
+
+A proxy may skip `body_limit_413` when it cannot limit a body sent in chunks
+exactly (HAProxy cannot: the limit of a chunked body is then left to the
+application). That is the only skip meant for this reason. A body with a
+`Content-Length` over `max_body_bytes` is always refused exactly, and stays
+tested by `refused_requests_have_request_lines`, which no proxy may skip.
+The skip is a known difference to be named in the proxy's documentation.
 
 ## 15. The proxy hardening suite
 
@@ -827,6 +835,7 @@ line of the list "what the proxy is told".
 | `tls_1_0_and_1_1_refused` | TLS 1.0 and 1.1 are refused; 1.2 and 1.3 work |
 | `no_version_in_server_or_error_pages` | no software name or version in `Server` or in error pages |
 | `transfer_encoding_with_content_length_refused` | both headers in one request: 400 or closed, nothing reaches the backend |
+| `transfer_encoding_with_content_length_framed_once` | runs only when the plugin lists the refusing case above in `Skip`: the proxy follows RFC 9112 6.3 instead, so the backend gets exactly one `Transfer-Encoding` and no `Content-Length`, and the client connection is closed after the answer. A proxy may not simply skip the pair |
 | `doubled_host_refused` | two `Host` headers: 400 or closed |
 | `header_name_with_underscore_dropped` | such a header never reaches the backend |
 | `oversized_header_refused` | a header or a header count over the limit: 4xx or closed |

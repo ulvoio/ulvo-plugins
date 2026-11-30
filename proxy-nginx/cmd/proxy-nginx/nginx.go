@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/podos-org/podos-plugins/internal/adapter"
 	"github.com/podos-org/podos-plugins/internal/h1"
 )
 
@@ -76,7 +77,7 @@ func (n *nginx) start() error {
 		return err
 	}
 	cmd.Stdout, cmd.Stderr = pw, pw
-	setPdeathsig(cmd)
+	adapter.SetPdeathsig(cmd, syscall.SIGQUIT)
 	_ = os.Remove(filepath.Join(n.dir, "ctl.sock"))
 	// The reaper takes startMu: it must not reap a master that died before
 	// its pid was stored.
@@ -91,7 +92,7 @@ func (n *nginx) start() error {
 		_ = pr.Close()
 		return err
 	}
-	go func() { filterKeys(pr, os.Stderr, n.busy); _ = pr.Close() }()
+	go func() { adapter.FilterKeys(pr, os.Stderr, n.busy); _ = pr.Close() }()
 	n.since = time.Now()
 	n.done = make(chan struct{})
 	done := n.done
@@ -113,6 +114,24 @@ func (n *nginx) waitReady(d <-chan struct{}) error {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return errors.New("nginx control socket does not answer")
+}
+
+// gauges reads the in-flight count of every route from njs; nil when nginx
+// does not answer.
+func (n *nginx) gauges() map[string]int {
+	b, err := n.get("/inflight")
+	if err != nil {
+		return nil
+	}
+	var cur map[string]float64
+	if json.Unmarshal(b, &cur) != nil {
+		return nil
+	}
+	m := make(map[string]int, len(cur))
+	for id, f := range cur {
+		m[id] = int(f)
+	}
+	return m
 }
 
 func (n *nginx) get(path string) ([]byte, error) {
