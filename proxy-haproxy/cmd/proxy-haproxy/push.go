@@ -21,7 +21,10 @@ type snapshot struct {
 	head string
 }
 
-const mapBatch = 200 // entries of one `add map` payload
+const (
+	mapBatch      = 200  // entries of one `add map` payload
+	mapBatchBytes = 3500 // bytes of one payload, under the smallest buffer
+)
 
 // pushRuntime brings the process from have to want with no reload: the
 // certificates first, then backends and servers, then the maps (one version
@@ -55,7 +58,12 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 	for _, id := range slices.Sorted(maps.Keys(want.m.Routes)) {
 		nr := want.m.Routes[id]
 		or, existed := have.m.Routes[id]
-		if !existed {
+		// A route that left with a request in flight is still there as a backend
+		// (leaving.go) and is simply taken back: no add, no publish.
+		returning := !existed && p.leaveBe[id]
+		if returning {
+			delete(p.leaveBe, id)
+		} else if !existed {
 			if err := rc.runOK("add backend r_"+id+" from routes", "New backend registered."); err != nil {
 				return err
 			}
@@ -82,19 +90,14 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 				return err
 			}
 		}
-		if !existed {
+		if !existed && !returning {
 			if err := rc.runOK("publish backend r_"+id, "Backend published."); err != nil {
 				return err
 			}
 		}
 	}
-	for _, name := range mapNames {
-		if have.maps[name] == want.maps[name] {
-			continue
-		}
-		if err := p.pushMap(name, want.maps[name]); err != nil {
-			return err
-		}
+	if err := p.pushMaps(have.maps, want.maps); err != nil {
+		return err
 	}
 	for _, id := range slices.Sorted(maps.Keys(have.m.Routes)) {
 		or := have.m.Routes[id]
@@ -116,15 +119,7 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 			}
 		}
 		if !kept {
-			// A backend cannot be deleted while a server exists in it: a
-			// route that goes away with a leaving server needs a reload.
-			if p.leavingIn(id) {
-				return errNeedReload
-			}
-			if err := rc.runOK("unpublish backend r_"+id, "Backend unpublished."); err != nil {
-				return err
-			}
-			if err := rc.runOK("del backend r_"+id, "Backend deleted."); err != nil {
+			if err := p.retireBackend(id); err != nil {
 				return err
 			}
 		}
@@ -192,6 +187,121 @@ func (p *proxy) addCert(id string, hosts []string) error {
 	return nil
 }
 
+// pushMaps commits the maps in the three steps described at perIDMaps
+// (conf.go): union of both tables, routing maps final, per-id maps final. A map
+// that is already what the step wants is not touched, so an addition costs what
+// it did before, and a removal too; a change of both costs a map twice.
+func (p *proxy) pushMaps(have, want map[string]string) error {
+	union := make(map[string]string, len(mapNames))
+	loaded := make(map[string]string, len(mapNames))
+	for _, n := range mapNames {
+		union[n] = unionMap(n, have[n], want[n])
+		loaded[n] = have[n]
+	}
+	step := func(names []string, target map[string]string) error {
+		for _, n := range names {
+			if sameLines(loaded[n], target[n]) {
+				continue
+			}
+			if err := p.pushMap(n, target[n]); err != nil {
+				return err
+			}
+			loaded[n] = target[n]
+		}
+		return nil
+	}
+	for _, s := range []struct {
+		names  []string
+		target map[string]string
+	}{{perIDMaps, union}, {routingAdd, union}, {routingDrop, want}, {perIDMaps, want}} {
+		if err := step(s.names, s.target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hostFlags is the order of the flags of a line of the hosts map.
+const hostFlags = "xrhge"
+
+// unionMap is the content of a map while a change is half made: every line of
+// the old content, with the line of the new content where both have the key,
+// and every line of the new content. A line is "KEY VALUE" (no blank in a key,
+// pushMap and maps() hold to it). In hosts the flags of both are merged: a flag
+// of either table stays until the end (a guard or a redirect that only the old
+// table has is a stricter state, and one that only the new table has is too).
+func unionMap(name, oldText, newText string) string {
+	if oldText == newText || oldText == "" {
+		return newText
+	}
+	if newText == "" {
+		return oldText
+	}
+	cut := func(s string) (keys []string, vals map[string]string) {
+		vals = map[string]string{}
+		for _, ln := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+			k, v, _ := strings.Cut(ln, " ")
+			if _, dup := vals[k]; !dup {
+				keys = append(keys, k)
+			}
+			vals[k] = v
+		}
+		return keys, vals
+	}
+	nk, nv := cut(newText)
+	okeys, ov := cut(oldText)
+	var b strings.Builder
+	for _, k := range okeys {
+		v, both := nv[k]
+		if !both {
+			v = ov[k]
+		} else if name == "hosts" {
+			v = mergeFlags(ov[k], v)
+		}
+		b.WriteString(k + " " + v + "\n")
+	}
+	for _, k := range nk {
+		if _, both := ov[k]; !both {
+			b.WriteString(k + " " + nv[k] + "\n")
+		}
+	}
+	return b.String()
+}
+
+// sameLines reports whether two map contents hold the same lines: the order of
+// the lines of a map does not matter (keys are unique; the prefix map picks the
+// longest prefix by itself), so a union written in another order is not pushed
+// again as the final form.
+func sameLines(a, b string) bool {
+	if a == b {
+		return true
+	}
+	la, lb := strings.Split(a, "\n"), strings.Split(b, "\n")
+	if len(la) != len(lb) {
+		return false
+	}
+	seen := make(map[string]int, len(la))
+	for _, l := range la {
+		seen[l]++
+	}
+	for _, l := range lb {
+		if seen[l]--; seen[l] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeFlags(a, b string) string {
+	var out strings.Builder
+	for _, c := range hostFlags {
+		if strings.ContainsRune(a, c) || strings.ContainsRune(b, c) {
+			out.WriteRune(c)
+		}
+	}
+	return out.String()
+}
+
 // pushMap replaces the content of a map file in memory as one version.
 func (p *proxy) pushMap(name, content string) error {
 	path := p.l.mapPath(name)
@@ -208,7 +318,14 @@ func (p *proxy) pushMap(name, content string) error {
 		lines = nil
 	}
 	for len(lines) > 0 {
-		n := min(len(lines), mapBatch)
+		// A payload must fit one buffer (tune.bufsize is at least 16,384): a
+		// batch stops at mapBatchBytes, and a longer line (a rule record, at
+		// most header_bytes+512) goes alone.
+		n, size := 0, 0
+		for n < len(lines) && n < mapBatch && (n == 0 || size+len(lines[n])+1 <= mapBatchBytes) {
+			size += len(lines[n]) + 1
+			n++
+		}
 		if _, err := p.rc.run("add map @"+ver+" "+path, strings.Join(lines[:n], "\n"), ""); err != nil {
 			return err
 		}

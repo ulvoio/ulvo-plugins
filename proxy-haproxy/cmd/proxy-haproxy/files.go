@@ -54,6 +54,9 @@ func writeFiles(l layout, f files) error {
 	if err := writeFile(l.crtList(), []byte(f.CrtList)); err != nil {
 		return err
 	}
+	if err := writeFile(l.lua(), []byte(podosLua)); err != nil {
+		return err
+	}
 	return writeFile(l.cfg(), []byte(f.cfg()))
 }
 

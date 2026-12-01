@@ -67,6 +67,7 @@ func TestTextHasTheRules(t *testing.T) {
 		"backend daemon from routes", "server daemon 10.90.0.1:7891",
 		"http-request del-header x-real-ip", "http-request del-header forwarded", "http-request del-header _ -m sub",
 		"http-request set-header X-Forwarded-For %[var(txn.client)]",
+		"lua-load /run/p/cfg/podos.lua", "expose-experimental-directives",
 		"http-request do-log", "log-steps close", "log /run/p/log.sock len 8192 format raw local0", "defaults fdef", "defaults routes",
 		"http-request return status 400 content-type text/plain string \"bad request\\n\" if { req.hdr_cnt(http2-settings) gt 0 }",
 	} {
@@ -78,24 +79,30 @@ func TestTextHasTheRules(t *testing.T) {
 	if strings.Contains(cfg, "del-header x-request-id") {
 		t.Errorf("strip line for a header the configuration sets itself")
 	}
-	for _, bad := range []string{"add-header", "accept-unsafe-violations-in-http-request", "http-reuse always", "stats uri", "lua-load", "master-worker"} {
+	for _, bad := range []string{"add-header", "accept-unsafe-violations-in-http-request", "http-reuse always", "stats uri", "master-worker"} {
 		if strings.Contains(cfg, bad) {
 			t.Errorf("configuration holds %q", bad)
 		}
 	}
-	// S4: the podos- refusal is the first rule of both frontends
+	// M2 (15f-1): the CONNECT refusal is the first rule of both frontends; S4:
+	// the podos- refusal is the second
 	for _, fe := range []string{"frontend fe_http", "frontend fe_https"} {
 		i := strings.Index(cfg, fe)
 		rules := strings.Split(cfg[i:], "\n")
-		var first string
+		var first []string
 		for _, ln := range rules[1:] {
 			if s := strings.TrimSpace(ln); strings.HasPrefix(s, "http-request") {
-				first = s
-				break
+				first = append(first, s)
+				if len(first) == 2 {
+					break
+				}
 			}
 		}
-		if !strings.Contains(first, "podos-") || !strings.Contains(first, "status 400") {
-			t.Errorf("%s: first http-request rule is %q", fe, first)
+		if len(first) < 2 || !strings.Contains(first[0], "{ method CONNECT }") || !strings.Contains(first[0], "status 405") {
+			t.Errorf("%s: first http-request rule is %q, want the 405 for CONNECT", fe, first)
+		}
+		if len(first) < 2 || !strings.Contains(first[1], "podos-") || !strings.Contains(first[1], "status 400") {
+			t.Errorf("%s: second http-request rule is %q", fe, first)
 		}
 	}
 	// HSTS only on the TLS frontend
@@ -176,6 +183,26 @@ func TestParseRefusesWholeTable(t *testing.T) {
 	}
 	if _, err := parse(testTable()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// HTTP/2 needs a tune.bufsize of 16384 in HAProxy: a smaller header_bytes is
+// refused with a reason that names the floor, and the floor itself is accepted
+// and written as that bufsize.
+func TestHeaderBytesFloor(t *testing.T) {
+	tb := testTable()
+	tb.Limits.HeaderBytes = minHeaderBytes - 1
+	_, err := parse(tb)
+	if err == nil || !strings.Contains(err.Error(), "15360") || !strings.Contains(err.Error(), "16384") {
+		t.Fatalf("header_bytes under the floor: %v", err)
+	}
+	tb.Limits.HeaderBytes = minHeaderBytes
+	m, err := parse(tb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.text(layout{Root: "/r", Dir: "/r"}, testListeners(), true).Head; !strings.Contains(got, "tune.bufsize 16384\n") {
+		t.Errorf("the floor does not give a bufsize of 16384")
 	}
 }
 
@@ -275,7 +302,7 @@ func TestWriteSample(t *testing.T) {
 	if err := cleanDir(out); err != nil {
 		t.Fatal(err)
 	}
-	m := mustParse(t, testTable())
+	m := parseSplit(t, ruleTable()) // every kind of rule is in the sample
 	chain, key := testCert(t, "app.example.com")
 	pemData, err := cleanPEM(chain, key)
 	if err != nil {

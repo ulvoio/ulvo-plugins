@@ -56,10 +56,13 @@ type Plugin struct {
 	// set. List it explicitly when the plugin also publishes an
 	// "ingress-policy" or "firewall-sources" (those have no hooks).
 	ExtensionPoints []string
+	// Features is sent in hello (proxy plugins, protocol 0.3): the Feature*
+	// names the plugin implements. It must equal the manifest's.
+	Features []string
 
 	DNS          DNSProvider
 	Certificates CertificateProvider
-	// Proxy implements the proxy extension point (protocol 0.2).
+	// Proxy implements the proxy extension point (protocol 0.3).
 	Proxy ProxyProvider
 
 	// ConfigChanged applies a configuration. The runtime calls it once with

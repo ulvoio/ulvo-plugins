@@ -61,6 +61,9 @@ type HelloRequest struct {
 	Version         string   `json:"version"`
 	Protocols       []string `json:"protocols"`
 	ExtensionPoints []string `json:"extension_points"`
+	// Features names what a proxy plugin implements beyond the base (protocol
+	// 0.3; the Feature* constants). At most 32 names of at most 32 bytes.
+	Features []string `json:"features,omitempty"`
 }
 
 // HelloResponse is the answer of POST /hello. Config prints without its

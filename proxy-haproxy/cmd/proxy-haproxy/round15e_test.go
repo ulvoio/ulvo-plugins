@@ -35,10 +35,8 @@ func TestAccessLogConfiguration(t *testing.T) {
 			"http-request capture path len 512",
 			// a refused connection is 502 as under nginx; "no server" stays 503
 			`http-after-response set-status 502 reason "Bad Gateway" if { status 503 } { txn.sess_term_state -m str SC } { srv_id -m found }`,
-			// not `{ method,length le 32 }`: HAProxy warns about that form at every load
-			"http-request set-var(txn.mlen) method,length",
-			"http-request set-var(txn.method) method,upper if { var(txn.mlen) -m int le 32 }",
-			"http-request set-var(txn.host) req.hdr(host),field(1,:),lower if { req.hdr(host),field(1,:),length le 253 }",
+			"http-request set-var(txn.method) var(txn.mraw),upper if { var(txn.mraw),length le 32 }",
+			"http-request set-var(txn.host) req.hdr(host),field(1,:),lower,regsub(\"[.]\\$\",) if h_ok { req.hdr(host),field(1,:),length le 253 }",
 		} {
 			if !strings.Contains(part, want) {
 				t.Errorf("%s lacks %q", fe, want)
@@ -123,7 +121,7 @@ func TestWorstCaseLineFits(t *testing.T) {
 	num := func(n int) string { return strings.Repeat("9", n) }
 	worst := strings.NewReplacer(
 		"%[var(txn.id),json]", strings.Repeat("a", 64), "%ST", "-1", "%Ta", num(12), "%U", num(19), "%B", num(19), "%ts", "sH",
-		"%[var(txn.z),json]", "1", "%si:%sp", "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]:65535", "%Ts.%ms", num(10)+"."+num(3),
+		"%[var(txn.z),json]", "1", "%[var(txn.n),json]", "bad_request", "%si:%sp", "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]:65535", "%Ts.%ms", num(10)+"."+num(3),
 		"%[var(txn.method),json]", esc(maxLoggedMethod), "%[var(txn.host),json]", esc(sdk.MaxHostBytes),
 		"%[capture.req.hdr(2),json(utf8s)]", esc(sdk.MaxPathBytes), "%[var(txn.client),json]", strings.Repeat("f", 45),
 		"%[var(txn.rid),json]", strings.Repeat("f", 36), "%Tr", num(12),

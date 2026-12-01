@@ -22,6 +22,7 @@ type listenSpec struct {
 type layout struct{ Dir, Root string }
 
 func (l layout) cfg() string             { return l.Root + "/haproxy.cfg" }
+func (l layout) lua() string             { return l.Root + "/podos.lua" }
 func (l layout) crtList() string         { return l.Root + "/crt.list" }
 func (l layout) mapPath(n string) string { return l.Root + "/m/" + n + ".map" }
 func (l layout) pem(id string) string    { return l.Dir + "/crt/" + pemName(id) }
@@ -35,12 +36,43 @@ func (l layout) placeholder() string { return l.Dir + "/ph.pem" }
 func (l layout) sock() string        { return l.Dir + "/rt.sock" }
 func (l layout) logSock() string     { return l.Dir + "/log.sock" }
 
-// mapNames are the map files, in the order they are written and committed over
-// the runtime socket: the routing maps last, so a new route never routes before
-// its limits and headers exist. (For a removed route the order is not the best
-// one: its limits go before its route; it then answers with defaults for a
-// moment, which is harmless.)
-var mapNames = []string{"plainok", "body", "timeout", "sec", "daemon", "acme", "hosts", "route80", "route443"}
+// The map files are of two kinds.
+//
+// perIDMaps hold what a route has, keyed by its ID: the limits, the mode of the
+// security headers, the daemon key, and (round 15f) rw, ans, hdr and addr, the
+// rule records of rules.go.
+//
+// routingMaps say which ID a request is: hosts, the two route maps (longest
+// prefix), the two exact maps (host plus the cleaned path without its trailing
+// slash, looked up first and only for a host that has an exact route) and the
+// ACME paths.
+//
+// Round 15f-1, M4: a change of the table never opens a path. Each map is
+// replaced as one version, but the maps one after the other, so a request can
+// meet a mixture of the old and the new table. The order of the commits is
+// (pushMaps in push.go):
+//
+//  1. the per-id maps as the UNION of the old and the new table (the new line
+//     where both have the key), then the routing maps as the union, adds first
+//     (routingAdd): from here every route of the new table exists with its
+//     rules, and every route of the old table is still served as it was;
+//  2. the routing maps in their final form (routingDrop: the prefix maps before
+//     the exact maps, the hosts last, so that an old line never shows a shorter
+//     route that neither table would have chosen);
+//  3. the per-id maps in their final form: the records of a route that left go
+//     only now, after nothing routes to it.
+//
+// The route of a request is then always one the old or the new table has for
+// it, with its rules: a path that is refused by the old and the new table is
+// never served. (The old order wrote the per-id maps first and the routing maps
+// last, so a route that left lost its address rule while its line was still
+// there, and a route whose kind changed had no rule for a moment.)
+var (
+	perIDMaps   = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr"}
+	routingAdd  = []string{"exact80", "exact443", "route80", "route443", "acme", "hosts"}
+	routingDrop = []string{"route80", "route443", "exact80", "exact443", "acme", "hosts"}
+	mapNames    = slices.Concat(perIDMaps, routingAdd)
+)
 
 // files is everything the configuration is made of, by path below Root.
 type files struct {
@@ -68,6 +100,8 @@ const ciphers = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE
 // b: HAProxy cuts a log line at 4096 bytes, and the early line is told by z
 // (startFilter), so a long path must not cut it off. A request no route took
 // has no id: HAProxy writes "-" for a variable that is not set.
+// n is the reason a rule of the table answered: bad_request, address or rule
+// (empty when none did; the shared parser reads it).
 //
 // Round 15e adds u, ua and rf after r (the prefix and the old keys keep their
 // places). u is %Tr, the backend's time to the response headers in
@@ -94,7 +128,7 @@ const ciphers = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE
 // inside `log ... len 8192` (sdk.LogLineBytes) with 706 bytes to spare. The referer is
 // cut at 128, not 256: the adapter reduces it to scheme://host and cuts that
 // at 128, and the first 128 bytes of the header give the same result.
-const logFormat = `{"id":"%[var(txn.id),json]","s":%ST,"d":%Ta.0e-3,"i":%U,"o":%B,"f":"%ts","z":"%[var(txn.z),json]","b":"%si:%sp",` +
+const logFormat = `{"id":"%[var(txn.id),json]","s":%ST,"d":%Ta.0e-3,"i":%U,"o":%B,"f":"%ts","z":"%[var(txn.z),json]","b":"%si:%sp","n":"%[var(txn.n),json]",` +
 	`"t":%Ts.%ms,"m":"%[var(txn.method),json]","h":"%[var(txn.host),json]","p":"%[capture.req.hdr(2),json(utf8s)]",` +
 	`"c":"%[var(txn.client),json]","r":"%[var(txn.rid),json]",` +
 	`"u":%Tr.0e-3,"ua":"%[capture.req.hdr(0),json(utf8s)]","rf":"%[capture.req.hdr(1),json(utf8s)]"}`
@@ -118,8 +152,12 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	lim := m.Limits
+	// expose-experimental-directives: `normalize-uri` (the cleaned path, F1) is
+	// still called experimental in 3.4. lua-load: the one fixed script
+	// (lua.go); tune.lua.maxmem bounds it (luaMaxMemMiB, measured at the caps).
 	w("global\n    nbthread 1\n    maxconn 8192\n    hard-stop-after 1h\n    stats socket %s mode 600 level admin\n", l.sock())
-	w("    tune.bufsize %d\n    tune.maxrewrite 1024\n    tune.http.maxhdr 100\n    tune.ssl.cachesize 4000\n", lim.HeaderBytes+1024)
+	w("    expose-experimental-directives\n    tune.lua.maxmem %d\n    tune.lua.bool-sample-conversion normal\n    lua-load %s\n", luaMaxMemMiB, l.lua())
+	w("    tune.bufsize %d\n    tune.maxrewrite 1024\n    tune.http.maxhdr 100\n    tune.ssl.cachesize 4000\n", lim.HeaderBytes+bufsizeExtra)
 	w("    tune.h2.fe.max-concurrent-streams %d\n", lim.HTTP2MaxStreams)
 	w("    ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets\n    ssl-default-bind-ciphers %s\n\n", ciphers)
 	// Two full defaults sections: one with rules cannot be inherited by another.
@@ -198,20 +236,28 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	ret := func(status int, text, cond string) string {
 		return fmt.Sprintf(`http-request return status %d content-type text/plain string "%s\n" %s`, status, text, cond)
 	}
+	// Round 15f-1, M2: no tunnel opens before the rules have run. A CONNECT that
+	// the application answers with 2xx makes HAProxy a blind pipe to it (nothing
+	// of the rules below applies inside, a forged Podos-Client included), so
+	// CONNECT is refused first of all, on every host, over HTTP/1 and HTTP/2.
+	// The other tunnel is the upgrade (below): only a WebSocket one is let on.
+	r(ret(405, "method not allowed", `if { method CONNECT }`))
 	// S4: first of all.
 	r(ret(400, "bad request", `if { req.hdr_names(:) -m reg -i "(^|:)podos-" }`))
 	r(ret(400, "bad request", `if { req.hdr_cnt(host) gt 1 }`))
-	r(ret(400, "bad request", `if { req.hdr_cnt(upgrade) gt 0 } !{ req.hdr(upgrade) -m str -i websocket }`))
+	// One Upgrade line whose whole value is "websocket". The fetches that split
+	// a header at its commas (req.hdr) would let "websocket, h2c" and a second
+	// line through, so the whole-line forms are used: req.fhdr, req.fhdr_cnt.
+	r(ret(400, "bad request", `if { req.fhdr_cnt(upgrade) gt 1 }`))
+	r(ret(400, "bad request", `if { req.fhdr_cnt(upgrade) eq 1 } !{ req.fhdr(upgrade) -m str -i websocket }`))
 	// HAProxy drops an "Upgrade: h2c" itself; the header that goes with it is the trace
 	r(ret(400, "bad request", `if { req.hdr_cnt(http2-settings) gt 0 }`))
 	r(`http-request set-var(txn.client) src,regsub(^::ffff:,)`)
 	// A method over 32 bytes is no method: not logged (the core refuses it too).
-	// The length goes through a variable: an ACL on the `method` fetch has its
-	// own match method (meth), so a converter and an operator after it made
-	// HAProxy warn "original matching method 'method' was overwritten" at every
-	// load (checked on 3.4.8 with haproxy -c).
-	r(`http-request set-var(txn.mlen) method,length`)
-	r(fmt.Sprintf(`http-request set-var(txn.method) method,upper if { var(txn.mlen) -m int le %d }`, maxLoggedMethod))
+	// (through a variable: an ACL on the `method` fetch itself with an integer
+	// converter warns "original matching method was overwritten" on 3.4.8)
+	r(`http-request set-var(txn.mraw) method`)
+	r(fmt.Sprintf(`http-request set-var(txn.method) var(txn.mraw),upper if { var(txn.mraw),length le %d }`, maxLoggedMethod))
 	// `path` is without the query. The capture cuts it at 512 bytes (slot 2).
 	r(fmt.Sprintf(`http-request capture path len %d`, sdk.MaxPathBytes))
 	r(`http-request set-var(txn.rid) uuid`)
@@ -219,12 +265,16 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 		r("http-request del-header " + n)
 	}
 	r(`http-request del-header _ -m sub`)
+	cleanPathRules(r, ret, m.Limits.HeaderBytes+bufsizeExtra)
 	// A Host over 253 bytes is no host (a DNS name has at most 253): it is not
 	// set, so it is not logged, and the request gets 404 (421 on TLS). The log
 	// line has a bound that way, with no cut name that could match a route.
-	r(fmt.Sprintf(`http-request set-var(txn.host) req.hdr(host),field(1,:),lower if { req.hdr(host),field(1,:),length le %d }`, sdk.MaxHostBytes))
+	// The key of a Host is the pathrule.HostKey: lower case, the port and ONE
+	// trailing dot removed; a port that is no number up to 65535 makes no host.
+	r(`acl h_ok req.hdr(host) -m reg "` + hostHeaderPattern + `"`)
+	r(fmt.Sprintf(`http-request set-var(txn.host) req.hdr(host),field(1,:),lower,regsub("[.]\$",) if h_ok { req.hdr(host),field(1,:),length le %d }`, sdk.MaxHostBytes))
 	if tls {
-		r(`http-request set-var(txn.sni) ssl_fc_sni,lower`)
+		r(`http-request set-var(txn.sni) ssl_fc_sni,lower,regsub("[.]\$",)`)
 		r(ret(421, "misdirected request", `unless { var(txn.sni),strcmp(txn.host) eq 0 }`))
 	}
 	// The host key: the exact name, else "*." and the rest; only names of the
@@ -237,24 +287,74 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	if !tls {
 		r(`http-request set-var-fmt(txn.ak) "%[path]/"`)
 		r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.ak),map_beg(%s) if { var(txn.hk) -m found }`, l.mapPath("acme")))
+		r(`http-request set-var(txn.am) int(1) if { var(txn.id) -m found }`)
 	}
-	rm := "route80"
+	rm, xm := "route80", "exact80"
 	if tls {
-		rm = "route443"
+		rm, xm = "route443", "exact443"
 	}
-	r(`http-request set-var-fmt(txn.rk) "%[var(txn.hk)]%[path]/"`)
+	// The key of the lookup is the cleaned path without one trailing slash (the
+	// root is empty). An exact route wins, looked up only for a host that has
+	// one (flag e); else the longest prefix route on a segment border
+	// ("/" after the key, map_beg picks the longest).
+	r(`http-request set-var(txn.kk) var(txn.ck),regsub("/\$",)`)
+	r(`http-request set-var-fmt(txn.xk) "%[var(txn.hk)]%[var(txn.kk)]" if { var(txn.hf) -m sub e }`)
+	r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.xk),map_str(%s) if !{ var(txn.id) -m found } { var(txn.hf) -m sub e }`, l.mapPath(xm)))
+	r(`http-request set-var-fmt(txn.rk) "%[var(txn.hk)]%[var(txn.kk)]/"`)
 	r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.rk),map_beg(%s) if !{ var(txn.id) -m found } { var(txn.hk) -m found }`, l.mapPath(rm)))
 	// No set-log-level silent here (15d): a request no route took (unknown host,
 	// the redirect) is logged with an empty id and counted as unrouted.
 	if !tls {
-		r(fmt.Sprintf(`http-request redirect code 308 location "https://%%[var(txn.host)]%%[pathq]" if { var(txn.hf) -m sub r } !{ var(txn.id),map(%s) -m found }`, l.mapPath("plainok")))
+		// The redirect is no route's request (protocol 0.3, order of a request): the
+		// route is forgotten once it is known to be redirected.
+		r(fmt.Sprintf(`http-request set-var(txn.rd) int(1) if { var(txn.hf) -m sub r } !{ var(txn.id),map(%s) -m found }`, l.mapPath("plainok")))
+		r(`http-request unset-var(txn.id) if { var(txn.rd) -m found }`)
+		r(`http-request redirect code 308 location "https://%[var(txn.host)]%[pathq]" if { var(txn.rd) -m found }`)
 	}
+	// F9, 5: the guarded host's 400, on the raw path, before any lookup answers.
+	// (two ACLs, two matching methods: one var says whether either holds)
+	r(`http-request set-var(txn.ab) int(1) if { var(txn.hf) -m sub g } !{ var(txn.am) -m found } p_amb`)
+	r(`http-request set-var(txn.ab) int(1) if { var(txn.hf) -m sub g } !{ var(txn.am) -m found } p_bsl`)
+	r(`http-request set-var(txn.n) str(bad_request) if { var(txn.ab) -m found }`)
+	r(`http-request unset-var(txn.id) if { var(txn.ab) -m found }`) // a refusal before the route: no route's count
+	r(ret(400, "bad request", `if { var(txn.ab) -m found }`))
 	r(ret(404, "unknown host", `unless { var(txn.id) -m found }`))
+	r(fmt.Sprintf(`http-request set-var(txn.dk) var(txn.id),map(%s)`, l.mapPath("daemon")))
+	// F8: the proxies' own internal paths are no one's route.
+	r(`http-request set-var(txn.ri) int(1) if { var(txn.ck) -m reg "^/[.]podos-(act|tier)(/|\$)" } !{ var(txn.dk) -m found }`)
+	r(`http-request unset-var(txn.id) if { var(txn.ri) -m found }`)
+	r(ret(404, "not found", `if { var(txn.ri) -m found }`))
+	// F9, 7: deny, then allow, on the peer of the socket (src,hex: 4 or 16
+	// bytes); the check is Lua, entered only for a route with an address rule.
+	r(fmt.Sprintf(`http-request set-var(txn.ac) var(txn.id),map_str(%s)`, l.mapPath("addr")))
+	r(`http-request set-var(txn.pr) src,hex if { var(txn.ac) -m found }`)
+	r(`http-request lua.podos_gate if { var(txn.ac) -m found }`)
+	// Fail closed (round 15f-1, M3). HAProxy goes on with the next rule when a
+	// Lua action fails (out of memory, an error, a timeout), which would be a
+	// pass. The gate therefore sets txn.ok as the LAST thing it does when it lets
+	// a request through (a refusal ends the transaction inside Lua), and this rule
+	// answers 503 for any request of an address-ruled route that is not marked.
+	r(ret(503, "service unavailable", `if { var(txn.ac) -m found } !{ var(txn.ok) -m found }`))
 	r(fmt.Sprintf(`http-request set-var(txn.max) var(txn.id),map_str_int(%s,0)`, l.mapPath("body")))
 	r(ret(413, "request too large", `if { var(txn.max) -m int gt 0 } { req.hdr_val(content-length),sub(txn.max) gt 0 }`))
 	r(fmt.Sprintf(`http-request set-var(txn.to) var(txn.id),map_str_int(%s,3600000)`, l.mapPath("timeout")))
 	r(fmt.Sprintf(`http-request set-var(txn.sh) var(txn.id),map(%s)`, l.mapPath("sec")))
-	r(fmt.Sprintf(`http-request set-var(txn.dk) var(txn.id),map(%s)`, l.mapPath("daemon")))
+	// The rule's header changes (response side) and its own answer.
+	r(fmt.Sprintf(`http-request set-var(txn.hd) var(txn.id),map_str(%s)`, l.mapPath("hdr")))
+	r(`http-request set-var(txn.nd) var(txn.hd),field(1,;) if { var(txn.hd) -m found }`)
+	r(fmt.Sprintf(`http-request set-var(txn.an) var(txn.id),map_str(%s)`, l.mapPath("ans")))
+	r(`http-request lua.podos_answer if { var(txn.an) -m found }`)
+	// podos_answer ends the transaction with its reply; reaching this rule means
+	// it failed, and the request must not go on to the backend.
+	r(ret(503, "service unavailable", `if { var(txn.an) -m found }`))
+	// rewrite: the upstream path is the rewrite plus the rest of the cleaned
+	// path behind the route's path (already in the encoded form of EncodePath);
+	// the raw query stays. Without a rewrite the raw request goes on unchanged.
+	r(fmt.Sprintf(`http-request set-var(txn.rr) var(txn.id),map_str(%s)`, l.mapPath("rw")))
+	r(`http-request set-var(txn.pl) var(txn.rr),field(1,;),add(0) if { var(txn.rr) -m found }`)
+	r(`http-request set-var-fmt(txn.up) "%[var(txn.rr),field(2,;),url_dec(0)]%[var(txn.ck),bytes(txn.pl)]" if { var(txn.rr) -m found }`)
+	r(`http-request set-var(txn.up) str(/) if { var(txn.rr) -m found } { var(txn.up),length eq 0 }`)
+	r(`http-request set-path "%[var(txn.up)]" if { var(txn.rr) -m found }`)
 	// S4: only the daemon backend ever gets a Podos-* header.
 	for _, h := range []string{"Podos-Route", "Podos-Client", "Podos-Scheme", "Podos-Request-Id"} {
 		r("http-request del-header " + h + " unless { var(txn.dk) -m found }")
@@ -278,17 +378,26 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// Responses. Our headers fill in only what the application did not send.
 	r(`http-response del-header Server`)
 	r(`http-response del-header X-Powered-By`)
+	// The rule's changes come after the application's answer and before the
+	// defaults below, which fill only a name that is absent AND that the rule
+	// did not name (txn.nd, ",name,name,"): a header the rule removed stays gone.
+	r(`http-response lua.podos_headers if { var(txn.hd) -m found }`)
+	// The same for the response: a rule that removes or sets a header (a cookie,
+	// a policy) must not let the application's answer through unchanged when
+	// the script failed half way; txn.hok is set by its last statement.
+	r(`http-response return status 503 content-type text/plain string "service unavailable\n" if { var(txn.hd) -m found } !{ var(txn.hok) -m found }`)
+	nd := func(h string) string { return fmt.Sprintf(`!{ var(txn.nd) -m sub ",%s," }`, strings.ToLower(h)) }
 	sec := func(h, val, modes string) {
-		r(fmt.Sprintf(`http-response set-header %s "%s" if { var(txn.sh) -m str %s } !{ res.hdr(%s) -m found }`, h, val, modes, h))
+		r(fmt.Sprintf(`http-response set-header %s "%s" if { var(txn.sh) -m str %s } !{ res.hdr(%s) -m found } %s`, h, val, modes, h, nd(h)))
 	}
 	sec("X-Content-Type-Options", "nosniff", "d s")
 	sec("Referrer-Policy", "strict-origin-when-cross-origin", "d s")
 	if tls {
-		r(`http-response set-header Strict-Transport-Security "max-age=31536000" if { var(txn.sh) -m str d } { var(txn.hf) -m sub h } !{ res.hdr(strict-transport-security) -m found }`)
-		r(`http-response set-header Strict-Transport-Security "max-age=31536000; includeSubDomains" if { var(txn.sh) -m str s } { var(txn.hf) -m sub h } !{ res.hdr(strict-transport-security) -m found }`)
+		r(`http-response set-header Strict-Transport-Security "max-age=31536000" if { var(txn.sh) -m str d } { var(txn.hf) -m sub h } !{ res.hdr(strict-transport-security) -m found } ` + nd("Strict-Transport-Security"))
+		r(`http-response set-header Strict-Transport-Security "max-age=31536000; includeSubDomains" if { var(txn.sh) -m str s } { var(txn.hf) -m sub h } !{ res.hdr(strict-transport-security) -m found } ` + nd("Strict-Transport-Security"))
 	}
-	r(`http-response set-header X-Frame-Options "SAMEORIGIN" if { var(txn.sh) -m str d } !{ res.hdr(x-frame-options) -m found }`)
-	r(`http-response set-header X-Frame-Options "DENY" if { var(txn.sh) -m str s } !{ res.hdr(x-frame-options) -m found }`)
+	r(`http-response set-header X-Frame-Options "SAMEORIGIN" if { var(txn.sh) -m str d } !{ res.hdr(x-frame-options) -m found } ` + nd("X-Frame-Options"))
+	r(`http-response set-header X-Frame-Options "DENY" if { var(txn.sh) -m str s } !{ res.hdr(x-frame-options) -m found } ` + nd("X-Frame-Options"))
 	sec("Cross-Origin-Opener-Policy", "same-origin", "s")
 	sec("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()", "s")
 	w("\n")
@@ -315,6 +424,12 @@ func (m *model) maps() map[string]string {
 		if hr.HSTS {
 			flags += "h"
 		}
+		if hr.Guarded {
+			flags += "g"
+		}
+		if hr.HasExact {
+			flags += "e"
+		}
 		line("hosts", h, flags)
 	}
 	ids := make([]string, 0, len(m.Routes))
@@ -327,11 +442,29 @@ func (m *model) maps() map[string]string {
 		key := strings.TrimSuffix(rt.Host+rt.Path, "/") + "/"
 		if rt.Host == "" {
 			line("acme", strings.TrimSuffix(rt.Path, "/")+"/", id) // plain_only, enforced by parse
+		} else if rt.Rules.Exact {
+			xkey := strings.TrimSuffix(rt.Host+rt.Path, "/")
+			line("exact80", xkey, id)
+			if !rt.PlainOnly && m.Hosts[rt.Host].TLS {
+				line("exact443", xkey, id)
+			}
 		} else {
 			line("route80", key, id)
 			if !rt.PlainOnly && m.Hosts[rt.Host].TLS {
 				line("route443", key, id)
 			}
+		}
+		if rt.Rules.RW != "" {
+			line("rw", id, rt.Rules.RW)
+		}
+		if rt.Rules.Ans != "" {
+			line("ans", id, rt.Rules.Ans)
+		}
+		if rt.Rules.Hdr != "" {
+			line("hdr", id, rt.Rules.Hdr)
+		}
+		if rt.Rules.Addr != "" {
+			line("addr", id, rt.Rules.Addr)
 		}
 		if rt.PlainOnly || rt.AllowPlain {
 			line("plainok", id, "1")

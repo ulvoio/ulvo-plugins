@@ -31,7 +31,9 @@ import (
 // refused request line or header as PR. Both are taken; the real proxy decides
 // (conformance cases). Every other combination has no reason (""): a 502 the
 // application sent itself, a 408, a 500, a 200 with "SD", and sC (connect
-// timeout) and bad_request, which have no conformance case yet.
+// timeout), which has no conformance case yet. bad_request is promised only for
+// a 400 the plugin's own rules make (the log key n); a 400 of HAProxy's parser
+// has none (PROTOCOL.md 13.10).
 func reasonOf(status int, flags string, backend string) string {
 	if status == 499 {
 		// A 499 the application sent itself has no C flag; only a client abort does.
@@ -68,8 +70,10 @@ func reasonOf(status int, flags string, backend string) string {
 			return sdk.ReasonBackendClosed
 		}
 	case "PR", "LR":
-		// bad_request is not given: a refused request line or header stands
-		// before the route is known, and such a line is never sent.
+		// bad_request, address and rule are not given here: the rules that
+		// answer 400 or 403 or a rule's own answer name them in the log key n.
+		// A request line or header HAProxy itself refuses stands before the
+		// route is known, and such a line is never sent.
 		if status == 413 {
 			return sdk.ReasonBodyTooLarge
 		}

@@ -20,6 +20,11 @@ one. Plugins and SDK are versioned together for now.
 - `proxy-haproxy/` - the proxy plugin built on the official HAProxy image (the
   3.4 LTS line, alpine): the same contract and tests, a different engine.
   Both images are `FROM scratch`, pinned by digest in `proxy-*/UPSTREAM`.
+  Differences of HAProxy (also in `PROTOCOL.md`, section 14): a table whose
+  `limits.header_bytes` is under 15360 is refused (HTTP/2 needs a
+  `tune.bufsize` of at least 16384); a raw 8-bit byte in the request line is
+  answered 400 by its own parser, with no reason; a chunked body is not limited
+  exactly (`body_limit_413`).
 - `index.json` - the official plugin index (format 1, no plugins yet).
 - `PROTOCOL.md` - a copy of the protocol; the source is in the Podos project.
 

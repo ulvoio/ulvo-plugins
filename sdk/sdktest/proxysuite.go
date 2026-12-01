@@ -26,6 +26,8 @@ func RunProxyConformance(t *testing.T, tg ProxyTarget) {
 	runProxyCases(t, tg, proxyConformanceCases)
 	t.Run("traffic", func(t *testing.T) { RunProxyTraffic(t, tg) })
 	t.Run("access", func(t *testing.T) { RunProxyAccess(t, tg) })
+	t.Run("rules", func(t *testing.T) { RunProxyRules(t, tg) })
+	t.Run("fixhap", func(t *testing.T) { runProxyCases(t, tg, proxyFixHapCases) })
 }
 
 // ProxyConformanceCases lists the names of the cases of RunProxyConformance.
@@ -61,6 +63,12 @@ var proxyConformanceCases = []pcase{
 	{"security_headers_strict", caseHeadersStrict},
 	{"security_headers_off", caseHeadersOff},
 	{"security_headers_application_value_wins", caseHeadersAppWins},
+	{"rules_raw_fragment_400", caseRawFragment400},
+	{"rules_table_change_never_opens", caseTableChangeNeverOpens},
+	{"rules_long_path_bounded", caseLongPathBounded},
+	{"rules_backend_accel_headers_ignored", caseBackendAccelHeadersIgnored},
+	{"rules_query_high_bytes_survive", caseQueryHighBytes},
+	{"rules_default_header_sent_once", caseDefaultHeaderOnce},
 	{"server_and_powered_by_removed", caseServerRemoved},
 	{"head_within_limit_accepted", caseHeadWithinLimit},
 }
@@ -71,7 +79,7 @@ func caseHelloAndStatus(t *testing.T, f *pfx) {
 	hs := f.core.Hellos()
 	if len(hs) != 1 || len(hs[0].Protocols) != 1 || hs[0].Protocols[0] != sdk.ProxyProtocol ||
 		len(hs[0].ExtensionPoints) != 1 || hs[0].ExtensionPoints[0] != sdk.ExtProxy {
-		t.Fatalf("hello must say protocols [0.2] and extension_points [proxy], got %+v", hs)
+		t.Fatalf("hello must say protocols [0.3] and extension_points [proxy], got %+v", hs)
 	}
 	if f.core.ListenerHandoffs() < 1 {
 		t.Fatalf("the plugin never asked for the listeners")

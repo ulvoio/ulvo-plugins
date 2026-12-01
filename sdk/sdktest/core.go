@@ -49,6 +49,9 @@ type Manifest struct {
 	ExtensionPoints []string
 	Capabilities    []string
 	Config          []ConfigField
+	// Features is the manifest's [proxy] features (protocol 0.3); the hello's
+	// must be the same names (case rules_features_hello).
+	Features []string
 	// Actions are the names of the manifest's actions. The suite runs each
 	// one without arguments.
 	Actions []string

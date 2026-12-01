@@ -31,6 +31,10 @@ const (
 //go:embed route.js
 var routeJS []byte
 
+// features are the rule features of protocol 0.3 this plugin implements; the
+// manifest's [proxy] features lists the same names (a test holds them equal).
+var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard}
+
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -49,7 +53,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "plugin:", err)
 		os.Exit(1)
 	}
-	sdk.Main(sdk.Plugin{Name: pluginName, Version: pluginVersion, ExtensionPoints: []string{sdk.ExtProxy}, Proxy: p})
+	sdk.Main(sdk.Plugin{Name: pluginName, Version: pluginVersion, ExtensionPoints: []string{sdk.ExtProxy}, Features: features, Proxy: p})
 	p.shutdown() // SIGTERM: SIGQUIT to nginx and wait
 }
 
@@ -57,6 +61,7 @@ type proxy struct {
 	dir, module string
 	log         *slog.Logger
 	n           *nginx
+	ctl         ctlAPI            // nil: n; a test's own control socket
 	rep         *adapter.Reporter // its Meter counts every request line (15d)
 	stop        chan struct{}
 	firstReady  chan struct{}
@@ -169,10 +174,18 @@ func writeAtomic(path, text string) error {
 }
 
 func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
-	w, ids, err := wanted(t)
+	// A rule field the adapter refuses closes that route only; a table that sets
+	// the visitor address header with address rules is refused whole.
+	split, err := adapter.SplitRules(t)
 	if err != nil {
 		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
 	}
+	w, ids, held, err := wanted(split.Table)
+	if err != nil {
+		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
+	}
+	refused := append(split.Refused, held...)
+	ruleRoutes := loadedRuleRoutes(split, held)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cli = sdk.ClientFrom(ctx)
@@ -230,13 +243,13 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 		p.rep.Meter().SetTable(oldTable)
 		return sdk.ProxyApplied{}, err
 	}
-	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "ms", time.Since(began).Milliseconds())
+	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "rule_routes", ruleRoutes, "refused", len(refused), "ms", time.Since(began).Milliseconds())
 	p.want, p.ids, p.gen, p.table = w, ids, t.Generation, t
 	// The start (certificates, the first table, TLS in the client) leaves
 	// heap that is not needed again: give it back once, at the first apply.
 	p.trimmed.Do(func() { go debug.FreeOSMemory() })
 	p.routes, p.backends = len(t.Routes), countBackends(t)
-	return sdk.ProxyApplied{Generation: t.Generation}, nil
+	return sdk.ProxyApplied{Generation: t.Generation, RuleRoutes: ruleRoutes, Refused: refused}, nil
 }
 
 func (p *proxy) ready() {

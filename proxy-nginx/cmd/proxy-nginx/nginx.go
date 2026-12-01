@@ -107,6 +107,17 @@ func (n *nginx) start() error {
 	return nil
 }
 
+// restrictControl takes the control socket to mode 0600. nginx creates a Unix
+// socket for everyone (0666, fixed in its source; `listen` has no mode), and
+// the socket can rewrite the whole table. Its one client is this adapter, the
+// user that started nginx: a worker needs no access to the file (it accepts on
+// the descriptor it inherited), so the owner alone may connect. The directory
+// (0700, or 0711 when started as root) stays the first guard for the moment
+// between the bind and this call.
+func (n *nginx) restrictControl() bool {
+	return os.Chmod(filepath.Join(n.dir, "ctl.sock"), 0o600) == nil
+}
+
 // waitReady waits until the control socket answers.
 func (n *nginx) waitReady(d <-chan struct{}) error {
 	for i := 0; i < 500; i++ {
@@ -114,6 +125,11 @@ func (n *nginx) waitReady(d <-chan struct{}) error {
 		case <-d:
 			return errors.New("nginx exited at start")
 		default:
+		}
+		// the first call to the socket comes after its mode is set
+		if !n.restrictControl() {
+			time.Sleep(20 * time.Millisecond)
+			continue
 		}
 		if _, err := n.get("/inflight"); err == nil {
 			return nil

@@ -225,7 +225,10 @@ func TestLeavingServerWithAnotherAddressNeedsReload(t *testing.T) {
 	}
 }
 
-func TestRouteRemovedWithLeavingServerNeedsReload(t *testing.T) {
+// Round 15f-1, S6 (F25): a route that leaves while a request is in flight on
+// it makes no reload. Its backend waits with the leaving server and is deleted
+// when the last server is gone; the route may come back meanwhile.
+func TestRouteRemovedWithLeavingServerKeepsItsBackend(t *testing.T) {
 	f, rc := newFakeRuntime(t, "r_r1/"+addrA, srvB, "r_r2/"+addrA)
 	f.setSessions(srvB, 1)
 	p := leaveProxy(t, rc)
@@ -235,20 +238,71 @@ func TestRouteRemovedWithLeavingServerNeedsReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := leaveModel(t, map[string][]string{"r2": {addrA}})
-	if err := p.pushRuntime(snap(one), snap(gone)); !errors.Is(err, errNeedReload) {
-		t.Errorf("got %v, want errNeedReload", err)
-	}
-	if f.count("del backend r_r1") != 0 {
-		t.Error("a backend with a server must not be deleted")
-	}
-	// a route that goes away with its last servers deletable is deleted
-	f.setSessions(srvB, 0)
-	p.clearLeaving()
-	f.mu.Lock()
-	f.servers["r_r1/"+addrA] = true // the failed push above had deleted it
-	f.mu.Unlock()
 	if err := p.pushRuntime(snap(one), snap(gone)); err != nil {
-		t.Errorf("route removal without leaving servers: %v", err)
+		t.Fatalf("a route that leaves with a request in flight: %v (no reload for it)", err)
+	}
+	if f.count("del backend r_r1") != 0 || !p.leaveBe["r1"] {
+		t.Error("the backend of the route must wait with its leaving server")
+	}
+	// the request ends: the next push (or the background retry) finishes it
+	f.setSessions(srvB, 0)
+	if err := p.pushRuntime(snap(gone), snap(gone)); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("del backend r_r1") != 1 || len(p.leaveBe) != 0 || len(p.leave) != 0 || f.has(srvB) {
+		t.Errorf("the backend was not deleted after its last server: del backend %d, waiting %v, leaving %v", f.count("del backend r_r1"), p.leaveBe, p.leave)
+	}
+}
+
+func TestRouteRemovedWithLeavingServerComesBack(t *testing.T) {
+	f, rc := newFakeRuntime(t, "r_r1/"+addrA, srvB, "r_r2/"+addrA)
+	f.setSessions(srvB, 1)
+	p := leaveProxy(t, rc)
+	have := leaveModel(t, map[string][]string{"r1": {addrA, addrB}, "r2": {addrA}})
+	gone := leaveModel(t, map[string][]string{"r2": {addrA}})
+	if err := p.pushRuntime(snap(have), snap(gone)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.pushRuntime(snap(gone), snap(have)); err != nil {
+		t.Fatalf("the route back in the table: %v", err)
+	}
+	if f.count("add backend r_r1") != 0 || f.count("publish backend r_r1") != 0 || len(p.leaveBe) != 0 {
+		t.Error("a backend that was still there must be taken back, not added")
+	}
+	if f.count("set server "+srvB+" state ready") != 1 {
+		t.Error("the leaving server must be made ready again")
+	}
+}
+
+func TestRouteRemovedWithLeavingServerDeletedInTheBackground(t *testing.T) {
+	f, rc := newFakeRuntime(t, srvB)
+	f.setSessions(srvB, 1)
+	p := leaveProxy(t, rc)
+	leaveEvery = 5 * time.Millisecond
+	have := leaveModel(t, map[string][]string{"r1": {addrB}, "r2": {addrA}})
+	gone := leaveModel(t, map[string][]string{"r2": {addrA}})
+	f.mu.Lock()
+	f.servers["r_r2/"+addrA] = true
+	f.mu.Unlock()
+	p.op.Lock()
+	err := p.pushRuntime(snap(have), snap(gone))
+	p.op.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setSessions(srvB, 0)
+	deadline := time.Now().Add(2 * time.Second)
+	for f.count("del backend r_r1") == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if f.count("del backend r_r1") != 1 {
+		t.Fatal("the background retry did not delete the backend")
+	}
+	time.Sleep(30 * time.Millisecond)
+	p.op.Lock()
+	defer p.op.Unlock()
+	if p.leaveTimer != nil || len(p.leaveBe) != 0 {
+		t.Error("the retry timer still runs with nothing leaving")
 	}
 }
 

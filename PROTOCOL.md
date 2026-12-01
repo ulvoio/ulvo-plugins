@@ -1,12 +1,13 @@
-> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.2.
+> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.3.
 
-# Podos plugin protocol, version 0.2
+# Podos plugin protocol, version 0.3
 
 Status: unstable. Until protocol 1.0 any version may break the previous
 one. Version 0.1 is the protocol of provider plugins (sections 1 to 12);
 version 0.2 adds the extension point `proxy` and the plugin kind `proxy`
-(sections 13 to 16). A plugin that implements only providers keeps
-speaking 0.1; a plugin that implements `proxy` speaks 0.2.
+(sections 13 to 16); version 0.3 adds rules by path to it (section 13.12).
+A plugin that implements only providers keeps speaking 0.1; a plugin that
+implements `proxy` speaks 0.3.
 
 The words "must" and "may" are requirements on a plugin or on the core.
 
@@ -568,13 +569,13 @@ stops the work; `dns/present` keeps a second value of the same name;
 `dns/converge` leaves unmarked records alone; no secret from the
 configuration appears in the log or in an error `message`.
 
-## 13. The kind `proxy` (protocol 0.2)
+## 13. The kind `proxy` (protocol 0.3)
 
 A proxy plugin is the public front door of the server: it takes the
 connections on ports 80 and 443 and forwards requests to services. Its
 manifest has `kind = "proxy"`, `extension_points = ["proxy"]` and
-`protocols = ["0.2"]`; in `hello` it sends `protocols: ["0.2"]` and
-`extension_points: ["proxy"]`, and the answer grants `capabilities:
+`protocols = ["0.3"]`; in `hello` it sends `protocols: ["0.3"]`,
+`extension_points: ["proxy"]` and its `features` (section 13.12), and the answer grants `capabilities:
 ["proxy"]` with `config: {}`. Which proxy software may run, with which
 limits, comes from the core's own table of known proxies, never from the
 manifest or from `hello`.
@@ -583,14 +584,14 @@ manifest or from `hello`.
 kind = "proxy"
 name = "proxy-nginx"
 version = "0.1.0"
-protocols = ["0.2"]
+protocols = ["0.3"]
 extension_points = ["proxy"]
 capabilities = ["proxy"]
 
 [proxy]
 software = "nginx"              # shown to the user
 software_version = "1.30.0"
-features = []                   # optional features; none in the first rounds
+features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard
 ```
 
 ### 13.1 The container, as it differs from section 2
@@ -660,7 +661,7 @@ reload is allowed only when the listeners or the global limits change.
 | `operation_id` | string | as section 5 |
 | `generation` | number | increases with every table; echoed in the answer |
 | `daemon_backend` | string | `host:port` of the Podos daemon's backend listener |
-| `limits.header_bytes` | number | largest request line plus headers, and the largest URI; over it the request is refused. The core sends 32768 for every proxy, and a head of about 30 KiB must be accepted |
+| `limits.header_bytes` | number | largest request line plus headers, and the largest URI; over it the request is refused. The core sends 32768 for every proxy, and a head of about 30 KiB must be accepted. A proxy may refuse a table with less than 15360 (HAProxy does, section 14) |
 | `limits.header_timeout_seconds` | number | a client must finish its headers in this time |
 | `limits.idle_timeout_seconds` | number | idle keep-alive connection |
 | `limits.body_idle_timeout_seconds` | number | no body bytes from the client for this long |
@@ -767,7 +768,7 @@ One line for every request that matched a route, sent to
 | `client` | the visitor's address, without port |
 | `backend` | the `addr` that served it |
 | `request_id` | the `X-Request-Id` sent to the backend (the proxy's own, never the visitor's) |
-| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved). A proxy sets a reason only when it can tell it for certain; the core drops any other value |
+| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved), `rule`, `address`. A proxy sets a reason only when it can tell it for certain; the core drops any other value. `bad_request` is promised only for a 400 the plugin's own rules make (the guarded host, an invalid path); a 400 of the proxy's own parser may carry it or none |
 | `user_agent` | optional: the `User-Agent` header, cut at 256 bytes (the only header besides `Referer` that is ever sent) |
 | `referer` | optional: the `Referer` header as `scheme://host` only (scheme `http` or `https`, no path, no query); an origin over 128 bytes, or one with user information, gives none |
 | `upstream_ms` | optional: the backend's time to answer, in milliseconds |
@@ -799,7 +800,7 @@ bounds the rate; what it drops is counted in the status it shows.
 
 ### 13.11 The counter line and the proxy line
 
-Two more kinds of line in the same call, additive in protocol 0.2. They
+Two more kinds of line in the same call, additive in protocol 0.2 (and unchanged in 0.3). They
 carry exact totals: the plugin counts EVERY request that reached it,
 before it drops or bounds any request line. All numbers are cumulative
 since the plugin started and non-negative integers. Send them FIRST in a
@@ -850,6 +851,121 @@ larger than the core's bound in one call (10^7 requests, 2x10^9 bytes) is
 refused and counted. Counter lines are sent with the flush that already
 runs, each second while there is traffic; nothing is sent at rest.
 
+### 13.12 Rules by path (protocol 0.3)
+
+Protocol 0.3 is additive. The proxy plugin now speaks `0.3` (manifest
+`protocols = ["0.3"]`, `protocols: ["0.3"]` in `hello`). Provider plugins
+are unchanged.
+
+**Features.** `hello` of a proxy plugin carries `features`, a list of at most
+32 names of at most 32 bytes, each once, from the closed set `exact`,
+`rewrite`, `answer`, `response_headers`, `address` and `guard`. The manifest's
+`[proxy] features` lists the same names. The core sends a rule field only to
+a plugin that named its feature, and answers a rule that needs a feature the
+plugin lacks with the route closed. A plugin without `features` serves the
+table of 0.2.
+
+**Route fields.** All are optional and already resolved by the core
+(inheritance included); the plugin applies them as they are.
+
+| Field | Type | Feature | Meaning |
+|---|---|---|---|
+| `routes[].exact` | bool | `exact` | the route covers its own path only, with or without one trailing slash; it does not fall through to a prefix |
+| `routes[].rewrite` | string | `rewrite` | the path sent to the backend in place of the route's path; `/` strips it |
+| `routes[].answer` | `{status, location, keep_path}` | `answer` | the route's own answer instead of a backend's: a refusal (`location` empty, status 400 to 599 except 401 and 407) or a redirect (status 301, 302, 307 or 308; with `keep_path` the rest of the cleaned path and the query are appended) |
+| `routes[].response_headers` | `{set, add, remove}` | `response_headers` | changes to the answer's headers; a name of the core's closed list and any `podos-` name never appear |
+| `routes[].no_default_headers` | list of strings | `response_headers` | lower case names the rule changed; the default security headers leave them alone |
+| `routes[].allow`, `routes[].deny` | list of CIDR | `address` | ranges, masked and with IPv4 written as IPv4, at most 32 in `allow` and at most 32 in `deny` (each list on its own); deny wins |
+| `routes[].allow_set` | bool | `address` | true with an empty `allow`: everyone is allowed |
+| `hosts[].guarded` | bool | `guard` | the proxy answers 400 to a path with an ambiguous spelling (`%2f`, `%5c`, `%2e`, `%25`, `%00`, `%3b`, a raw `\` or `;`, an empty or dot segment) before it routes |
+
+The address checked is the peer of the connection, never a header. A plugin
+refuses a table whose `policy.visitor_address_header` is set while a route
+has `allow`, `deny` or `allow_set`.
+
+**Matching.** Before it routes, the proxy cleans the path once, with the one
+algorithm of the shared vectors file `rules15f.json`: it decodes percent
+escapes once, drops empty and `.` segments, applies `..`, and keeps a
+trailing slash. The route is chosen on the cleaned path: an exact host never
+falls through to its wildcard, and an exact route beats a prefix route of the
+same path. The upstream URI and a `Location` are written with one encoding
+(upper case `%XX`).
+
+**Order of a request.** The whole order, as a proxy must keep it:
+
+1. `CONNECT` is refused with 405 on every host, before anything else. No
+   backend is reached and no tunnel is opened (HTTP/1.1 and HTTP/2 alike): a
+   tunnel would carry requests that no rule, no `podos-` refusal and no
+   `X-Forwarded-*` strip ever sees.
+2. The redirect to HTTPS, the ACME path and the body limit (13.7, 13.9).
+3. A request line or a header with a `podos-` name, a bad `Upgrade` (only one
+   header line whose whole value is `websocket` passes; `websocket, h2c`, a
+   second line or any other protocol is 400), a path that cannot be cleaned
+   or is too long to convert (the decoded path over a third of the buffer is
+   400): all 400, no route yet.
+4. Guard (400) on a guarded host, then the route.
+5. The address check (403, reason `address`), then the route's own answer
+   (reason `rule`), then rewrite and the backend.
+
+**Fail closed.** A failure of the proxy's own machinery (a script error or
+out of memory in the address check, the route's answer or the response
+header changes) is a 503 and never a pass: the request is not sent to the
+backend, and a response whose header changes failed is not sent as it
+is. Response headers apply to every answer the proxy
+makes for the route, but not to the 400 of the guard. The host's default
+security headers (13.8) go on the route's own `status` or `redirect` answer as
+on any answer served through the route (a redirect without HSTS is a
+downgrade), except the names the rule itself set, added or removed; the
+proxy's refusals (400, 403, 413, 503) stay as they are.
+
+A route's own answer (`status` or `redirect`) is a request of that route: it
+is counted and logged with the route's `id` and reason `rule`. The guarded
+host's 400 and an invalid path are answered before any route is known: they
+have no route `id` and no request line, are counted as requests no route took
+(`unrouted`), and carry reason `bad_request` where a line exists at all. The
+redirect to HTTPS of a host is no rule and no route's request either.
+
+**A change of the table never opens a path.** A plugin that applies a table
+without a reload commits what it holds in more than one piece (HAProxy: one
+map file after another). Between the pieces every route that can be chosen
+must still have all of its records. The proxy-haproxy order is: (1) the
+per-route records as the union of the old and the new table, (2) the routing
+maps (host, exact, prefix, ACME) first with what the new table adds and then
+what the old one had that the new one drops, (3) the per-route records as the
+new table has them. Removing a sub-rule under a refused parent, and a rule
+that changes from prefix to exact, are the cases that failed with the
+opposite order (a routing map pointing at a route whose address record was
+not yet there answered the request as an open route). A route that leaves
+while a request runs on it makes no reload: its backend stays until the
+request ends, and takes the route back if it returns.
+
+**Peers.** The address rules see the socket's peer. An IPv4 visitor on a
+dual-stack listener arrives as an IPv4-mapped address; the plugin unmaps it
+before it compares. The conformance suite listens dual-stack where the host
+has an IPv6 loopback, so the cases with an IPv6 peer (`::1`) and with a
+mapped one run for real; without IPv6 they are skipped with a message.
+
+**Limits.** A rule is at most 8 KiB on the wire, an environment has at most
+256 rule routes and 256 KiB of rules, a table at most 4 MiB of rules. The
+core checks these; the plugin still refuses a field outside them.
+
+**Per-route failure.** A plugin checks every rule field again. A route whose
+field it refuses is installed closed (it answers 503) and listed in the answer
+of `apply`; every other route is applied, and the apply does not fail for it:
+
+```json
+{"generation": 12, "rule_routes": 3,
+ "refused": [{"id": "r-1", "field": "rewrite", "reason": "…"}]}
+```
+
+`rule_routes` is the number of routes loaded with rule fields and is always
+present (0 is a value). `reason` is at most 200 bytes. The core compares
+`rule_routes` with what it sent.
+
+**Request lines.** Two new values of `reason` join the closed list: `rule`
+(the route's own status or redirect answered) and `address` (the peer's
+address is not allowed).
+
 ## 14. The proxy conformance suite
 
 `sdktest.RunProxyConformance(t, sdktest.ProxyTarget{...})` runs the real
@@ -861,7 +977,7 @@ starts a fresh plugin.
 
 | Case | What it checks |
 |---|---|
-| `hello_and_status` | hello says 0.2 and `proxy`; the listeners are asked for; status describes the table in force |
+| `hello_and_status` | hello says 0.3 and `proxy`; the listeners are asked for; status describes the table in force |
 | `apply_rules` | `operation_id` is required; the same operation twice gives the same answer |
 | `routing_by_host_and_longest_path` | host, then the longest path prefix, on HTTP and HTTPS |
 | `unknown_host_404` | an unknown `Host` is 404 and reaches no backend |
@@ -895,6 +1011,29 @@ starts a fresh plugin.
 A plugin that cannot pass a case lists it in `ProxyTarget.Skip` with the
 reason; every such entry is a known gap, not a pass.
 
+`sdktest.RunProxyRules` runs the cases of rules by path (13.12) after the ones
+above; a plugin that does not declare a case's feature skips it. Each case runs
+the vector group of the same name: the shared file `rules15f.json` holds the
+groups 1 and 2 and the `clean`, `encode`, `accept` and `refuse` lists; the other
+requests are written in Go beside the cases (`proxycases_round15f_data.go`) and
+are not part of the shared JSON. The 14 cases:
+`rules_features_hello`, `rules_clean_path_guarded`, `rules_clean_path_unguarded`,
+`rules_exact_and_prefix`, `rules_exact_host_no_wildcard`, `rules_host_spellings`,
+`rules_rewrite`, `rules_redirect`, `rules_response_headers`, `rules_addresses`,
+`rules_order`, `rules_limits`, `rules_failure_modes`, `rules_refuse_vectors`.
+Every request that has a route is also checked for its request line (status and
+reason, in order) and for its counter; a 400 that no route took is checked
+against the `unrouted` counters.
+
+Listed difference of HAProxy: a raw 8-bit byte in the request line is answered
+400 by HAProxy's own parser (the percent-encoded form agrees with nginx and the
+vectors); the reason of such a 400 is none.
+
+Listed difference of HAProxy: it needs a `tune.bufsize` of at least 16384 for
+HTTP/2, which is `limits.header_bytes` plus 1024, so its plugin refuses a table
+whose `header_bytes` is under 15360 (the table in force stays). The core sends
+32768. The other proxies accept `header_bytes` from 4096.
+
 A proxy may skip `body_limit_413` when it cannot limit a body sent in chunks
 exactly (HAProxy cannot: the limit of a chunked body is then left to the
 application). That is the only skip meant for this reason. A body with a
@@ -927,3 +1066,13 @@ line of the list "what the proxy is told".
   `proxy/certificates/ID` and `proxy/requests`; new socket `listeners.sock`.
 - The body limit of one hook (`proxy/apply`) is 8 MiB.
 - Provider plugins are unchanged and keep speaking 0.1.
+
+## 17. Changes from 0.2
+
+- Proxy plugins speak 0.3 (section 13.12). `hello` carries `features`; the
+  route has `exact`, `rewrite`, `answer`, `response_headers`,
+  `no_default_headers`, `allow`, `allow_set` and `deny`; the host has
+  `guarded`.
+- The answer of `apply` has `rule_routes` and `refused`; a refused rule field
+  closes its route and no longer fails the apply.
+- The request-line reasons `rule` and `address` are new.

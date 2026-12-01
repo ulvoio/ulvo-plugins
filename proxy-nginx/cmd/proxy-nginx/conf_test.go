@@ -99,9 +99,10 @@ func TestReasonMapUsesTheClosedList(t *testing.T) {
 			t.Errorf("reason %q is not in the closed list", m[1])
 		}
 	}
-	// connect_timeout and bad_request have no conformance case on a real proxy
-	if n != 5 || strings.Contains(block, "connect_timeout") || strings.Contains(block, "bad_request") {
-		t.Errorf("%d reasons in the map, want the 5 that have a case", n)
+	// connect_timeout has no conformance case on a real proxy; bad_request (the
+	// guarded host's 400), rule and address (round 15f) have
+	if n != 8 || strings.Contains(block, "connect_timeout") {
+		t.Errorf("%d reasons in the map, want the 8 that have a case", n)
 	}
 	// the cheap exit for 1xx to 3xx comes first: the other patterns are not run
 	if strings.Index(block, `"~^[123]" "";`) < 0 || strings.Index(block, `"~^[123]" "";`) > strings.Index(block, "no_backend") {

@@ -17,6 +17,12 @@ import (
 const (
 	maxAttempts    = 5
 	maxHeaderBytes = 65536 // HAProxy pays memory per connection for the buffer
+	// HTTP/2 needs a tune.bufsize of at least 16384 in HAProxy; the buffer is
+	// header_bytes plus bufsizeExtra (conf.go), so the floor of header_bytes is
+	// the difference.
+	minBufsize     = 16384
+	bufsizeExtra   = 1024
+	minHeaderBytes = minBufsize - bufsizeExtra
 	maxRoutes      = 20000
 )
 
@@ -45,9 +51,12 @@ type host struct {
 	Cert     string
 	Redirect bool
 	HSTS     bool
+	Guarded  bool // the core's flag: an ambiguous path spelling is answered 400
+	HasExact bool // a route of the host is exact: the exact map is looked up for it
 }
 
 type route struct {
+	Rules      rules // the fields of protocol 0.3, encoded for the maps (rules.go)
 	ID         string
 	Host       string // "" is every host (the ACME route)
 	Path       string // normalized: "/" or "/a/b" (no trailing slash except the root)
@@ -72,6 +81,12 @@ type model struct {
 	Strip  []string
 	Hosts  map[string]host
 	Routes map[string]route // by ID
+	// Refused are the routes parse installed closed because the rule did not
+	// fit a map line (SplitRules' own refusals are added by the caller). They
+	// all had rule fields, which the caller took as loaded: ClosedRules is
+	// what it takes off the count of RuleRoutes.
+	Refused     []sdk.ProxyRefusedRoute
+	ClosedRules int
 }
 
 // certIDs are the certificates the table needs, sorted.
@@ -133,7 +148,11 @@ func serverName(ap netip.AddrPort) string {
 // parse checks every field of a table and builds the model.
 func parse(t sdk.ProxyTable) (*model, error) {
 	l := t.Limits
-	if l.HeaderBytes < 4096 || l.HeaderBytes > maxHeaderBytes || l.HeaderTimeoutSeconds < 1 || l.HeaderTimeoutSeconds > 3600 ||
+	if l.HeaderBytes < minHeaderBytes {
+		return nil, fmt.Errorf("limits.header_bytes is %d: this proxy needs at least %d (HAProxy needs a tune.bufsize of at least %d for HTTP/2, and the buffer is header_bytes plus %d)",
+			l.HeaderBytes, minHeaderBytes, minBufsize, bufsizeExtra)
+	}
+	if l.HeaderBytes > maxHeaderBytes || l.HeaderTimeoutSeconds < 1 || l.HeaderTimeoutSeconds > 3600 ||
 		l.IdleTimeoutSeconds < 1 || l.IdleTimeoutSeconds > 86400 || l.BodyIdleTimeoutSeconds < 1 || l.BodyIdleTimeoutSeconds > 86400 ||
 		l.DialTimeoutSeconds < 1 || l.DialTimeoutSeconds > 600 || l.HTTP2MaxStreams < 1 || l.HTTP2MaxStreams > 1024 {
 		return nil, fmt.Errorf("limits are out of range")
@@ -165,7 +184,7 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		if _, dup := m.Hosts[k]; dup {
 			return nil, fmt.Errorf("host %s is listed twice", k)
 		}
-		r := host{Name: k, Redirect: h.RedirectHTTPS, HSTS: h.HSTS}
+		r := host{Name: k, Redirect: h.RedirectHTTPS, HSTS: h.HSTS, Guarded: h.Guarded}
 		switch h.TLS {
 		case "on":
 			if !certPattern.MatchString(h.Certificate) {
@@ -179,6 +198,7 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		m.Hosts[k] = r
 	}
 	seenKey := map[string]bool{}
+	exactHosts := map[string]bool{}
 	for _, rt := range t.Routes {
 		if !idPattern.MatchString(rt.ID) {
 			return nil, fmt.Errorf("route ID %q is not valid", rt.ID)
@@ -219,6 +239,9 @@ func parse(t sdk.ProxyTable) (*model, error) {
 			return nil, fmt.Errorf("route %s: a route without a host must be plain_only with a path", rt.ID)
 		}
 		key := h + " " + p
+		if rt.Exact {
+			key += " ="
+		}
 		if seenKey[key] {
 			return nil, fmt.Errorf("route %s: host and path are used twice", rt.ID)
 		}
@@ -242,12 +265,30 @@ func parse(t sdk.ProxyTable) (*model, error) {
 			seenAddr[n] = true
 			r.Backends = append(r.Backends, backend{Name: n, Addr: ap.String()})
 		}
+		rl, field, err := buildRules(rt, p, l)
+		if err != nil {
+			// The rule does not fit this proxy: the route is installed closed
+			// (its key stays, it answers 503) and the rest of the table holds.
+			m.Refused = append(m.Refused, sdk.ProxyRefusedRoute{ID: rt.ID, Field: field, Reason: clipText(err.Error())})
+			r.Backends, r.Daemon, r.Rules = nil, "", rules{Exact: rt.Exact}
+			m.ClosedRules++
+		} else {
+			r.Rules = rl
+		}
 		m.Routes[rt.ID] = r
+		if rt.Exact && h != "" {
+			exactHosts[h] = true
+		}
 		if h != "" {
 			if _, ok := m.Hosts[h]; !ok {
 				m.Hosts[h] = host{Name: h}
 			}
 		}
+	}
+	for h := range exactHosts {
+		hr := m.Hosts[h]
+		hr.HasExact = true
+		m.Hosts[h] = hr
 	}
 	return m, nil
 }

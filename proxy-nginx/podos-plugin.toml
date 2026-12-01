@@ -2,7 +2,7 @@ kind = "proxy"
 name = "proxy-nginx"
 version = "0.1.0"
 description = "nginx as the public proxy of the server (njs routing, no reload)"
-protocols = ["0.2"]
+protocols = ["0.3"]
 extension_points = ["proxy"]
 capabilities = ["proxy"]
 egress = []
@@ -10,4 +10,4 @@ egress = []
 [proxy]
 software = "nginx"
 software_version = "1.30.8"
-features = []
+features = ["exact", "rewrite", "answer", "response_headers", "address", "guard"]

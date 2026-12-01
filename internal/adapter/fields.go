@@ -190,6 +190,10 @@ func closedReason(v []byte) string {
 		return sdk.ReasonClientClosed
 	case sdk.ReasonRefused:
 		return sdk.ReasonRefused
+	case sdk.ReasonRule:
+		return sdk.ReasonRule
+	case sdk.ReasonAddress:
+		return sdk.ReasonAddress
 	}
 	return ""
 }

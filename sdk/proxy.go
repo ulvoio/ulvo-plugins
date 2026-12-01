@@ -19,7 +19,7 @@ import (
 
 // Protocol and names.
 const (
-	ProxyProtocol = "0.2"
+	ProxyProtocol = "0.3"
 	ExtProxy      = "proxy"
 	CapProxy      = "proxy"
 
@@ -108,6 +108,10 @@ type ProxyHost struct {
 	Certificate   string `json:"certificate"`
 	RedirectHTTPS bool   `json:"redirect_https"`
 	HSTS          bool   `json:"hsts"`
+	// Guarded is set when any route of the host has an address rule or an
+	// answer of its own after inheritance: the proxy then answers 400 to a
+	// path with an ambiguous spelling (protocol 0.3, feature "guard").
+	Guarded bool `json:"guarded,omitempty"`
 }
 
 // Route is one host and path prefix. It has Backends or ToDaemon, never both.
@@ -125,6 +129,51 @@ type ProxyRoute struct {
 	Wake                   bool           `json:"wake"` // reserved for stage 11; always false
 	// Access is AccessAll, AccessErrors or AccessOff; absent means AccessAll.
 	Access string `json:"access,omitempty"`
+
+	// The fields of protocol 0.3, all optional and already resolved by the
+	// core (inheritance included); the plugin applies them as they are and
+	// installs a route whose field it refuses closed (503), see
+	// ProxyApplied.Refused.
+
+	// Exact marks a route that covers its own path only (with or without one
+	// trailing slash). Feature "exact".
+	Exact bool `json:"exact,omitempty"`
+	// Rewrite is the path sent to the backend in place of the route's path;
+	// "/" strips it. Feature "rewrite".
+	Rewrite string `json:"rewrite,omitempty"`
+	// Answer is the route's own answer, given instead of a backend's. Feature
+	// "answer".
+	Answer *ProxyAnswer `json:"answer,omitempty"`
+	// ResponseHeaders are changes to the answer's headers. Feature
+	// "response_headers".
+	ResponseHeaders *ProxyHeaders `json:"response_headers,omitempty"`
+	// NoDefaultHeaders are the names (lower case) the rule changed, which the
+	// default security headers must leave alone.
+	NoDefaultHeaders []string `json:"no_default_headers,omitempty"`
+	// Allow and Deny are address ranges in stored form (masked, IPv4 written
+	// as IPv4); the peer of the socket is checked, never a header. AllowSet
+	// is true with an empty Allow: everyone. Feature "address".
+	Allow    []string `json:"allow,omitempty"`
+	AllowSet bool     `json:"allow_set,omitempty"`
+	Deny     []string `json:"deny,omitempty"`
+}
+
+// ProxyAnswer is a route's own answer: a refusal (Location empty, status 400
+// to 599 without 401 and 407) or a redirect (Location set, status 301, 302,
+// 307 or 308; with KeepPath the rest of the cleaned path and the query are
+// appended).
+type ProxyAnswer struct {
+	Status   int    `json:"status"`
+	Location string `json:"location,omitempty"`
+	KeepPath bool   `json:"keep_path,omitempty"`
+}
+
+// ProxyHeaders are response header changes: Set replaces, Add appends, Remove
+// removes. Each list is sorted by name.
+type ProxyHeaders struct {
+	Set    [][2]string `json:"set,omitempty"`
+	Add    [][2]string `json:"add,omitempty"`
+	Remove []string    `json:"remove,omitempty"`
 }
 
 // Backend is one ready replica.
@@ -143,7 +192,34 @@ type ProxyPolicy struct {
 // Applied is the answer of the apply hook: the proxy serves this generation.
 type ProxyApplied struct {
 	Generation uint64 `json:"generation"`
+	// RuleRoutes is the number of routes the plugin loaded with rule fields;
+	// the core compares it with what it sent (always present, 0 is a value).
+	RuleRoutes int `json:"rule_routes"`
+	// Refused lists the routes the plugin installed closed (they answer 503)
+	// because it refused a rule field; every other route is applied.
+	Refused []ProxyRefusedRoute `json:"refused,omitempty"`
 }
+
+// ProxyRefusedRoute is a route installed closed, with the field and why.
+type ProxyRefusedRoute struct {
+	ID     string `json:"id"`
+	Field  string `json:"field"`
+	Reason string `json:"reason"` // at most MaxRefusedReason bytes
+}
+
+// MaxRefusedReason is the longest Reason of a ProxyRefusedRoute, in bytes.
+const MaxRefusedReason = 200
+
+// Features a proxy plugin names in its hello (the closed set of protocol
+// 0.3). The manifest's [proxy] features must list the same names.
+const (
+	FeatureExact           = "exact"
+	FeatureRewrite         = "rewrite"
+	FeatureAnswer          = "answer"
+	FeatureResponseHeaders = "response_headers"
+	FeatureAddress         = "address"
+	FeatureGuard           = "guard"
+)
 
 // Status is the answer of the status hook.
 type ProxyStatus struct {
@@ -194,7 +270,7 @@ type ProxyLine struct {
 	Proxy    *ProxyCounters `json:"proxy,omitempty"`
 }
 
-// ProxyProvider implements the proxy extension point (protocol 0.2).
+// ProxyProvider implements the proxy extension point (protocol 0.3).
 type ProxyProvider interface {
 	// Apply makes the proxy serve the whole table and returns when it does.
 	// On an error the table applied last stays in force.

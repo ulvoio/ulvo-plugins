@@ -47,7 +47,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "plugin:", err)
 		os.Exit(1)
 	}
-	sdk.Main(sdk.Plugin{Name: pluginName, Version: pluginVersion, ExtensionPoints: []string{sdk.ExtProxy}, Proxy: p})
+	sdk.Main(sdk.Plugin{Name: pluginName, Version: pluginVersion, ExtensionPoints: []string{sdk.ExtProxy}, Features: features, Proxy: p})
 	p.shutdown() // SIGTERM: a graceful end for every process, and wait
 }
 
@@ -82,6 +82,7 @@ type proxy struct {
 
 	// the servers that left the table but hold connections (leaving.go)
 	leave      map[string]leavingServer
+	leaveBe    map[string]bool // IDs of routes that left while a server was leaving: the backend waits (S6)
 	leaveTimer *time.Timer
 	leaveGen   uint64
 }
@@ -240,7 +241,13 @@ func (p *proxy) cleanStalePEMs() {
 }
 
 func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
-	m, err := parse(t)
+	// A route whose rule field is refused is installed closed and named in the
+	// answer; any other bad value refuses the whole table.
+	split, err := adapter.SplitRules(t)
+	if err != nil {
+		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
+	}
+	m, err := parse(split.Table)
 	if err != nil {
 		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
 	}
@@ -249,8 +256,20 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 	applied, err := p.apply(ctx, t, m)
 	if err != nil {
 		p.cleanStalePEMs()
+		return applied, err
 	}
-	return applied, err
+	// parse's own refusals are routes that SplitRules accepted and parse closed:
+	// they were counted in neither list.
+	applied.Refused = append(split.Refused, m.Refused...)
+	applied.RuleRoutes = loadedRuleRoutes(split, m)
+	return applied, nil
+}
+
+// loadedRuleRoutes is the answer's rule_routes: the routes with rule fields
+// that neither the shared check nor parse closed (everything parse closes had
+// rule fields, so the two counts do not overlap).
+func loadedRuleRoutes(split adapter.RuleSplit, m *model) int {
+	return split.RuleRoutes - m.ClosedRules
 }
 
 func (p *proxy) apply(ctx context.Context, t sdk.ProxyTable, m *model) (sdk.ProxyApplied, error) {

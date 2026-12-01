@@ -37,7 +37,7 @@ func stubCore(t *testing.T) (*Core, *stubProxy) {
 func TestProxyHelloIs02(t *testing.T) {
 	core, _ := stubCore(t)
 	h := core.Hellos()
-	if len(h) != 1 || h[0].Protocols[0] != "0.2" || h[0].ExtensionPoints[0] != "proxy" {
+	if len(h) != 1 || h[0].Protocols[0] != "0.3" || h[0].ExtensionPoints[0] != "proxy" {
 		t.Fatalf("hello: %+v", h)
 	}
 }
@@ -116,9 +116,17 @@ func TestListenersAndCertificates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// the listener is dual-stack where the host has an IPv6 loopback
+		// (its address is the wildcard) and IPv4 loopback only elsewhere; the
+		// core dials it at the address of the same port
 		want := []string{core.HTTPAddr(), core.HTTPSAddr()}[i]
-		if ln.Addr().String() != want {
-			t.Errorf("listener %s: %s, want %s", l.Name, ln.Addr(), want)
+		_, port, _ := net.SplitHostPort(want)
+		bound := "127.0.0.1:" + port
+		if core.HasIPv6() {
+			bound = "[::]:" + port
+		}
+		if ln.Addr().String() != bound {
+			t.Errorf("listener %s: %s, want %s", l.Name, ln.Addr(), bound)
 		}
 		ln.Close()
 		l.File.Close()

@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,7 +26,7 @@ import (
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
-// The proxy part of the fake core (protocol 0.2). It exists only when the
+// The proxy part of the fake core (protocol 0.3). It exists only when the
 // manifest lists the extension point "proxy". It owns two real listening
 // sockets on the loopback address and hands them to the plugin on
 // listeners.sock, like the core hands over ports 80 and 443; it serves
@@ -40,6 +41,7 @@ type proxyCert struct {
 
 type proxyState struct {
 	httpLn, httpsLn *net.TCPListener
+	dual            bool // the listeners are dual-stack (see startProxy)
 	lsock           net.Listener
 	firstApply      chan struct{} // closed when the first apply is sent
 	firstOnce       atomic.Bool
@@ -67,8 +69,16 @@ func (c *Core) startProxy() {
 		routes:     map[string]bool{},
 		gauges:     map[string][]int{},
 	}
+	// Where the host has an IPv6 loopback the listeners are dual-stack, as
+	// ":80" and ":443" are in production: an IPv4 visitor reaches them as an
+	// IPv4-mapped peer (::ffff:a.b.c.d) and an IPv6 one as itself.
+	px.dual = dualStackLoopback()
 	listen := func() *net.TCPListener {
-		ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		ip := net.IPv4(127, 0, 0, 1)
+		if px.dual {
+			ip = net.IPv6unspecified
+		}
+		ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: ip})
 		if err != nil {
 			t.Fatalf("sdktest: listen: %v", err)
 		}
@@ -137,11 +147,49 @@ func (c *Core) serveListeners() {
 	}
 }
 
-// HTTPAddr is the address of the "http" listener handed to the plugin.
-func (c *Core) HTTPAddr() string { return c.px.httpLn.Addr().String() }
+// HTTPAddr is the IPv4 address to dial the "http" listener handed to the plugin.
+func (c *Core) HTTPAddr() string { return c.dialAddr(c.px.httpLn, false) }
 
-// HTTPSAddr is the address of the "https" listener handed to the plugin.
-func (c *Core) HTTPSAddr() string { return c.px.httpsLn.Addr().String() }
+// HTTPSAddr is the IPv4 address to dial the "https" listener.
+func (c *Core) HTTPSAddr() string { return c.dialAddr(c.px.httpsLn, false) }
+
+// HTTPAddr6 and HTTPSAddr6 are the IPv6 loopback addresses of the listeners;
+// they work only where HasIPv6 is true.
+func (c *Core) HTTPAddr6() string { return c.dialAddr(c.px.httpLn, true) }
+
+// HTTPSAddr6 is the IPv6 loopback address of the "https" listener.
+func (c *Core) HTTPSAddr6() string { return c.dialAddr(c.px.httpsLn, true) }
+
+// HasIPv6 reports whether the listeners are dual-stack (the host has an IPv6
+// loopback): a vector whose peer is ::1 runs only then.
+func (c *Core) HasIPv6() bool { return c.px.dual }
+
+func (c *Core) dialAddr(ln *net.TCPListener, v6 bool) string {
+	ip := "127.0.0.1"
+	if v6 {
+		ip = "::1"
+	}
+	return net.JoinHostPort(ip, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+}
+
+// dualStackLoopback reports whether a wildcard IPv6 listener here takes an
+// IPv4 and an IPv6 loopback connection.
+func dualStackLoopback() bool {
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv6unspecified})
+	if err != nil {
+		return false
+	}
+	defer ln.Close()
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	for _, ip := range []string{"127.0.0.1", "::1"} {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, port), time.Second)
+		if err != nil {
+			return false
+		}
+		c.Close()
+	}
+	return true
+}
 
 // ListenerHandoffs counts the answers given on listeners.sock.
 func (c *Core) ListenerHandoffs() int {

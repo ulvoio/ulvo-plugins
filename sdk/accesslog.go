@@ -26,15 +26,18 @@ const (
 	ReasonResponseTimeout = "response_timeout" // no answer in time
 	ReasonBackendClosed   = "backend_closed"   // the replica closed the connection
 	ReasonBodyTooLarge    = "body_too_large"   // the body was over the limit
-	ReasonBadRequest      = "bad_request"      // the proxy refused a malformed request
+	ReasonBadRequest      = "bad_request"      // a 400 of the plugin's own rules (guarded host, invalid path); a 400 of the proxy's parser may carry it or none
 	ReasonClientClosed    = "client_closed"    // the visitor left before the answer
 	ReasonRefused         = "refused"          // a rule refused it (reserved)
+	ReasonRule            = "rule"             // the route's own status or redirect answered (0.3)
+	ReasonAddress         = "address"          // the peer's address is not allowed by the route (0.3)
 )
 
 // Reasons lists the closed set of reasons.
 var Reasons = [...]string{
 	ReasonNoBackend, ReasonConnectRefused, ReasonConnectTimeout, ReasonResponseTimeout,
 	ReasonBackendClosed, ReasonBodyTooLarge, ReasonBadRequest, ReasonClientClosed, ReasonRefused,
+	ReasonRule, ReasonAddress,
 }
 
 // Bounds, in bytes, of the text of a request line. The proxy cuts to them

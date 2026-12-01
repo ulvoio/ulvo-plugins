@@ -135,6 +135,7 @@ func (s *server) start(ctx context.Context, helloTimeout time.Duration) error {
 		Version:         s.p.Version,
 		Protocols:       s.p.Protocols,
 		ExtensionPoints: s.p.ExtensionPoints,
+		Features:        s.p.Features,
 	})
 	if err != nil {
 		var e *Error

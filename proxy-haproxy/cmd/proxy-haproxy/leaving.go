@@ -35,6 +35,49 @@ type leavingServer struct {
 // leaveKey is the name of a server in the runtime commands: backend/server.
 func leaveKey(id, name string) string { return "r_" + id + "/" + name }
 
+// A route that leaves the table while a request is in flight on it (round
+// 15f-1, S6, rule F25) is handled the same way: its servers stay leaving, and
+// so does its backend, which HAProxy cannot delete while a server exists in it.
+// The maps no longer name the route (pushMaps runs before), so nothing new
+// reaches the backend; once its last server is deleted the backend is
+// unpublished and deleted by the same retry (finishBackends). No reload is made
+// for it, so the request in flight, a download, a long upload, is never cut.
+// The route may come back meanwhile: pushRuntime then takes the backend again.
+
+// retireBackend removes the backend of a route that left the table, or keeps it
+// as a leaving backend while one of its servers is still leaving.
+func (p *proxy) retireBackend(id string) error {
+	if p.leavingIn(id) {
+		if p.leaveBe == nil {
+			p.leaveBe = map[string]bool{}
+		}
+		p.leaveBe[id] = true
+		p.armLeave()
+		return nil
+	}
+	return p.deleteBackend(id)
+}
+
+func (p *proxy) deleteBackend(id string) error {
+	if err := p.rc.runOK("unpublish backend r_"+id, "Backend unpublished."); err != nil {
+		return err
+	}
+	return p.rc.runOK("del backend r_"+id, "Backend deleted.")
+}
+
+// finishBackends deletes the backends of routes that left, whose servers are
+// all gone now. A failure keeps the backend for the next try.
+func (p *proxy) finishBackends() {
+	for id := range p.leaveBe {
+		if p.leavingIn(id) {
+			continue
+		}
+		if err := p.deleteBackend(id); err == nil {
+			delete(p.leaveBe, id)
+		}
+	}
+}
+
 // retire takes a server that left the table out of the running process: it is
 // put in maintenance, then deleted; when it still holds connections it stays as
 // a leaving server (see above) and the retry goes on in the background.
@@ -97,6 +140,7 @@ func (p *proxy) retryLeaving() {
 			delete(p.leave, be)
 		}
 	}
+	p.finishBackends()
 }
 
 // leavingTooOld reports whether a server has been leaving longer than
@@ -112,7 +156,7 @@ func (p *proxy) leavingTooOld() bool {
 
 // clearLeaving forgets the leaving servers: a new process has none.
 func (p *proxy) clearLeaving() {
-	p.leave = nil
+	p.leave, p.leaveBe = nil, nil
 	p.leaveGen++ // a sweep already waiting for op is then void
 	if p.leaveTimer != nil {
 		p.leaveTimer.Stop()
@@ -123,7 +167,7 @@ func (p *proxy) clearLeaving() {
 // armLeave starts the background retry if it is not running. There is no timer
 // when nothing is leaving.
 func (p *proxy) armLeave() {
-	if p.leaveTimer != nil || len(p.leave) == 0 {
+	if p.leaveTimer != nil || len(p.leave) == 0 && len(p.leaveBe) == 0 {
 		return
 	}
 	d := leaveEvery
