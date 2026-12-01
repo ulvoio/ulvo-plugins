@@ -75,9 +75,9 @@ var (
 	// route's auth id) in the union step, so a password is in force at the
 	// commit that a route names it (the order of a route that loses one is the
 	// reverse of a harmless 503: the record goes first, then the line that names it).
-	perIDMaps   = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck"}
-	routingAdd  = []string{"exact80", "exact443", "route80", "route443", "acme", "hosts"}
-	routingDrop = []string{"route80", "route443", "exact80", "exact443", "acme", "hosts"}
+	perIDMaps   = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck", "glen"}
+	routingAdd  = []string{"exact80", "exact443", "route80", "route443", "acme", "guard", "hosts"}
+	routingDrop = []string{"route80", "route443", "exact80", "exact443", "acme", "guard", "hosts"}
 	mapNames    = slices.Concat(perIDMaps, routingAdd)
 )
 
@@ -351,6 +351,7 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// route's path can hold) is a 400 on a guarded host, as nginx answers: nothing
 	// legitimate asks for one. field(514,/) exists when there are 513 slashes.
 	r(`http-request set-var(txn.ab) int(1) if { var(txn.hf) -m sub g } !{ var(txn.am) -m found } { path,field(514,/) -m found }`)
+	frontendCase(r, l)
 	r(`http-request set-var(txn.n) str(bad_request) if { var(txn.ab) -m found }`)
 	// The guard's 400 keeps the id of the route the cleaned path chose (round
 	// 15f-2 fix, sec S6): its access line says which route was probed.
@@ -477,6 +478,9 @@ func (m *model) maps() map[string]string {
 		if hr.HasExact {
 			flags += "e"
 		}
+		if hr.CaseGuard {
+			flags += "c"
+		}
 		if hr.StripBasic {
 			flags += "b"
 		}
@@ -495,9 +499,22 @@ func (m *model) maps() map[string]string {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	guardLen := map[string]int{} // folded guard key to the path length (round 15f-3)
 	for _, id := range ids {
 		rt := m.Routes[id]
 		key := strings.TrimSuffix(rt.Host+rt.Path, "/") + "/"
+		if rt.Host != "" && m.Hosts[rt.Host].CaseGuard {
+			line("glen", id, fmt.Sprint(pathLen(rt.Path)))
+			if rt.Guards {
+				gk := pathrule.Fold(strings.TrimSuffix(rt.Host+rt.Path, "/"))
+				if rt.Rules.Exact {
+					gk = guardExactMark + gk + guardEnd
+				} else {
+					gk += "/"
+				}
+				guardLen[gk] = pathLen(rt.Path)
+			}
+		}
 		if rt.Host == "" {
 			line("acme", strings.TrimSuffix(rt.Path, "/")+"/", id) // plain_only, enforced by parse
 		} else if rt.Rules.Exact {
@@ -540,6 +557,9 @@ func (m *model) maps() map[string]string {
 		if rt.Daemon != "" {
 			line("daemon", id, rt.Daemon)
 		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(guardLen)) {
+		line("guard", k, fmt.Sprint(guardLen[k]))
 	}
 	res := make(map[string]string, len(out))
 	for n, sb := range out {

@@ -35,6 +35,7 @@ var out = ops.map(function (o) {
   case "amb": return r.ambiguous(unh(o.raw));
   case "cut": return hx(r.cutSegments(unh(o.raw), o.n));
   case "deep": return r.deeperThan(unh(o.raw), o.n);
+  case "fold": return hx(r.foldBytes(unh(o.raw)));
   case "out": { var b = r.bytesOut(unh(o.raw)); return typeof b === "string" ? "s:" + hx(b) : "b:" + hx(String.fromCharCode.apply(null, Array.from(b))); }
   case "host": return r.hostKey(unh(o.raw));
   case "up": return hx(r.upstream(unh(o.route), unh(o.rewrite), unh(o.clean), unh(o.query)));
@@ -54,6 +55,10 @@ var out = ops.map(function (o) {
   case "cookie": { var l = r.cookieFlags(unh(o.raw), { s: o.s, h: o.h, ss: o.ss }); return l === null ? null : hx(l); }
   case "cache": return hx(r.cacheControlPrivate(unh(o.raw), o.present));
   case "tier": return r.timeTier({ t: o.t, mx: o.mx, d: o.d }, o.up);
+  case "shadow": {
+    globalThis.ngx = { shared: { routes: { get: function () { return o.list === null ? undefined : o.list; } } } };
+    return r.caseShadowed({ key: "h" }, "/other", -1);
+  }
   case "anybasic": return r.anyBasic([unh(o.raw)]);
   case "hashcalls": {
     var cr = require("crypto"), n = 0, orig = cr.createHmac;

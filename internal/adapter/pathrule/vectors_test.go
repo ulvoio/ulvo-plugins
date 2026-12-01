@@ -88,7 +88,7 @@ func TestVectorsGroupsAreRunOrSkippedWithAReason(t *testing.T) {
 			run[q.Group]++
 		}
 	}
-	if len(run) == 0 || skipped["rules2_password"] == "" || skipped["rules2_request_headers"] == "" {
+	if len(run) == 0 || skipped["rules2_password"] == "" || skipped["rules2_request_headers"] == "" || skipped["rules3_case"] == "" {
 		t.Errorf("run %v skipped %v", run, skipped)
 	}
 	for g := range skipped {
@@ -142,8 +142,8 @@ func TestVectorsHoldTheEighteenSpellings(t *testing.T) {
 func TestLoadVectorsRefusesBadFiles(t *testing.T) {
 	good := string(readVectors(t))
 	for name, bad := range map[string]string{
-		"version":       strings.Replace(good, `"version": 2`, `"version": 1`, 1),
-		"unknown key":   strings.Replace(good, `"version": 2,`, `"version": 2, "extra": 1,`, 1),
+		"version":       strings.Replace(good, `"version": 3`, `"version": 1`, 1),
+		"unknown key":   strings.Replace(good, `"version": 3,`, `"version": 3, "extra": 1,`, 1),
 		"closed list":   strings.Replace(good, `"connection",`, ``, 1),
 		"peer":          strings.Replace(good, `"peer":"127.0.0.1"`, `"peer":"10.9.9.9"`, 1),
 		"unknown table": strings.Replace(good, `"table":"guard_admin"`, `"table":"nope"`, 1),
@@ -206,6 +206,21 @@ func refRequest(t *testing.T, tab VectorTable, q VectorRequest) VectorWant {
 			best = r
 		}
 	}
+	if host.Guarded { // round 15f-3: a guard met only in another case
+		var gs []GuardPath
+		for _, r := range tab.Routes {
+			if r.Host == host.Host && r.Guards {
+				gs = append(gs, GuardPath{Path: r.Path, Exact: r.Exact})
+			}
+		}
+		matched, id := -1, ""
+		if best != nil {
+			matched, id = len(best.Path), best.ID
+		}
+		if _, ok := CaseShadowed(gs, k, matched); ok {
+			return VectorWant{Status: 400, Route: id, Reason: "bad_request"}
+		}
+	}
 	if best == nil {
 		return VectorWant{Status: 404}
 	}
@@ -232,7 +247,8 @@ func refRequest(t *testing.T, tab VectorTable, q VectorRequest) VectorWant {
 
 func TestVectorsRequestsAgainstTheReference(t *testing.T) {
 	v := loadVectors(t)
-	groups := map[string]bool{"rules_clean_path_guarded": true, "rules_clean_path_unguarded": true, "rules_exact_and_prefix": true, "rules_exact_host_no_wildcard": true}
+	groups := map[string]bool{"rules_clean_path_guarded": true, "rules_clean_path_unguarded": true, "rules_exact_and_prefix": true, "rules_exact_host_no_wildcard": true, "rules3_case": true}
+	n := 0
 	for _, q := range v.Requests {
 		if !groups[q.Group] {
 			continue
@@ -242,6 +258,12 @@ func TestVectorsRequestsAgainstTheReference(t *testing.T) {
 		if got.Status != w.Status || got.Route != w.Route || got.Backend != w.Backend || got.Upstream != w.Upstream || got.Reason != w.Reason {
 			t.Errorf("%s: reference %+v, file %+v", q.Name, got, w)
 		}
+		if q.Group == "rules3_case" {
+			n++
+		}
+	}
+	if n < 30 {
+		t.Errorf("only %d requests of rules3_case checked", n)
 	}
 }
 

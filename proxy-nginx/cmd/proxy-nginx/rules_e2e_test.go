@@ -297,7 +297,7 @@ func vectorTable(t *testing.T, vt pathrule.VectorTable, backends map[string]*tes
 		rt := sdk.ProxyRoute{ID: vr.ID, Host: vr.Host, Path: vr.Path, AllowPlainHTTP: vr.AllowPlainHTTP,
 			MaxBodyBytes: vr.MaxBodyBytes, ResponseTimeoutSeconds: vr.ResponseTimeoutSeconds, SecurityHeaders: "default",
 			Exact: vr.Exact, Rewrite: vr.Rewrite, NoDefaultHeaders: vr.NoDefaultHeaders,
-			Allow: vr.Allow, AllowSet: vr.AllowSet, Deny: vr.Deny}
+			Allow: vr.Allow, AllowSet: vr.AllowSet, Deny: vr.Deny, Guards: vr.Guards}
 		rt.Auth = vr.Auth
 		if vr.Backend != "" {
 			b := backends[vr.Backend]

@@ -309,6 +309,7 @@ func CheckPath(p string) (norm string, err error) {
 // "/.well-known/acme-challenge". It holds for a rule's path, for the path of a
 // domain entry and for the two joined (F8).
 func ReservedPath(p string) error {
+	p = Fold(p) // a path that equals a reserved one when case is ignored is refused too
 	if strings.HasPrefix(p, ReservedPrefix) {
 		return errors.New(`a path under "/.podos-" is reserved for Podos`)
 	}

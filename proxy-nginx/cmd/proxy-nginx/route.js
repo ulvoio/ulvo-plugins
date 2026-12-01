@@ -6,6 +6,7 @@
 //         "d":the most segments of any route this host can serve (its own and the ones of every host)}
 //         " daemon" -> daemon backend, " attempts" -> dial attempts, " gen" -> set when a table is loaded
 // routes: host + " " + path (no trailing slash; "" is the root; host "" is every host)
+//         host + " !" -> the guarding routes of a host with "gd": [[path, folded path or "", 1 if exact],..]
 //         host + " =" + path for an exact route (read only for a host with "x")
 //         -> {"id","b":[addr],"d":daemon key,"m":max body,"t":response timeout,"po":plain only,"ap":allow plain,"sh":mode,
 //             "w":rewrite,"an":{"s":status,"l":location,"k":keep path},"rh":{"set":[[n,v]],"add":[[n,v]],"rm":[n]},
@@ -401,6 +402,61 @@ function deeperThan(s, n) {
   return true;
 }
 
+// ---- Round 15f-3: a guarded path in another case (PROTOCOL 13.12).
+// Only a host whose record has "gd" gets here. The list of its guarding routes
+// is under the routes key "<host> !": [[written path, folded path or "" when
+// the same, 1 if exact],..], the folds made at load. The fold is a byte loop of
+// our own (njs strings hold one character per byte here: toLowerCase would change
+// bytes C0-DE, and /i would too): A-Z lower; C4 B0, C4 B1 -> i; C5 BF -> s;
+// E2 84 AA -> k; every other byte as it is. internal/adapter/pathrule.Fold is
+// the one definition; a test runs the vectors through both.
+function foldBytes(s) {
+  var n = s.length, i = 0, c, o = '';
+  for (; i < n; i++) {
+    c = s.charCodeAt(i);
+    if ((c >= 65 && c <= 90) || c === 0xC4 || c === 0xC5 || c === 0xE2) { break; }
+  }
+  if (i === n) { return s; }
+  o = s.slice(0, i);
+  for (; i < n; i++) {
+    c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) { o += String.fromCharCode(c + 32); }
+    else if (c === 0xC4 && i + 1 < n && (s.charCodeAt(i + 1) === 0xB0 || s.charCodeAt(i + 1) === 0xB1)) { o += 'i'; i++; }
+    else if (c === 0xC5 && i + 1 < n && s.charCodeAt(i + 1) === 0xBF) { o += 's'; i++; }
+    else if (c === 0xE2 && i + 2 < n && s.charCodeAt(i + 1) === 0x84 && s.charCodeAt(i + 2) === 0xAA) { o += 'k'; i += 2; }
+    else { o += s[i]; }
+  }
+  return o;
+}
+
+// covers: pathrule.Covers (the key has no trailing slash, "" is the root).
+function covers(path, exact, key) {
+  if (exact) { return key === path; }
+  return path === '' || key === path ||
+    (key.length > path.length && key.charCodeAt(path.length) === 47 && key.slice(0, path.length) === path);
+}
+
+// caseShadowed: pathrule.CaseShadowed. matchedLen is the written length of the
+// route that matches as written, -1 for none. The key is folded at most once,
+// and only when a guard longer than the match does not cover it as written.
+function caseShadowed(h, key, matchedLen) {
+  // the host record says it has guards (the caller checks gd): a missing or
+  // unparsable list fails closed as shadowed
+  var s = ngx.shared.routes.get(h.key + ' !');
+  if (!s) { return true; }
+  var gs;
+  try { gs = JSON.parse(s); } catch (e) { return true; }
+  if (!Array.isArray(gs)) { return true; }
+  var folded = null;
+  for (var i = 0; i < gs.length; i++) {
+    var g = gs[i], w = g[0], ex = g[2] === 1;
+    if (w.length <= matchedLen || covers(w, ex, key)) { continue; }
+    if (folded === null) { folded = foldBytes(key); }
+    if (covers(g[1] === '' ? w : g[1], ex, folded)) { return true; }
+  }
+  return false;
+}
+
 function findRoute(h, key, https) {
   var R = ngx.shared.routes;
   var s, rt;
@@ -748,6 +804,10 @@ function run(r, v) {
   // is counted and logged for it (reason bad_request); a request no route
   // takes (f is null) stays unrouted.
   if (h.rec.g && (deeperThan(rp, MAX_SEGMENTS) || ambiguous(rp))) { return '400'; }
+  // A path in another case than a guarding route's (13.12): 400, counted for the
+  // route that matched as written, after the other guard 400s and before the
+  // address check. A host without "gd" does no work here.
+  if (h.rec.g && h.rec.gd && caseShadowed(h, key, f ? f.p.length : -1)) { return '400'; }
   if (!f) { return '404'; }
   var rt = f.rt;
   if (rt.al || rt.dn) {
@@ -1103,5 +1163,5 @@ export default {
   decide, p0, p1, p2, p3, p4, inc, dec, cert, key, ctl, reap, inflight, zones, full, hdr, answer,
   // pure functions, for the tests of the vectors
   bstr, cleanPath, ambiguous, encodePath, upstream, location, hostKey, parseAddr, inRange, allowed,
-  cutSegments, deeperThan, bytesOut, timeTier, anyBasic, basicCredentials, verifyBasic, clientKeys, windowOf, cookieFlags, cacheControlPrivate
+  cutSegments, deeperThan, foldBytes, bytesOut, timeTier, anyBasic, basicCredentials, verifyBasic, clientKeys, windowOf, cookieFlags, cacheControlPrivate, caseShadowed
 };

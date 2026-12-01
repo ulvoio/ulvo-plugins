@@ -56,7 +56,7 @@ for pkg in ${pkgs}; do
     -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
     -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=${exe}" \
     --entrypoint "/t/${name}.test" "${image}" \
-    -test.run "${run}" -test.v -test.count=1 -test.timeout 10m > "${out}/one.log" 2>&1 || status=1
+    -test.run "${run}" -test.v -test.count=1 -test.timeout 20m > "${out}/one.log" 2>&1 || status=1
   cat "${out}/one.log"
   cat "${out}/one.log" >> "${out}/log"
 done

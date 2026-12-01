@@ -231,6 +231,16 @@ type ProxyRoute struct {
 	// "long_timeout".
 	Cookies        *ProxyCookies    `json:"cookies,omitempty"`
 	RequestHeaders *ProxyReqHeaders `json:"request_headers,omitempty"`
+
+	// Round 15f-3. Guards is set by the core on a route whose own rule sets an
+	// address rule, a password, a fixed status or redirect, a rate or
+	// max_requests (feature "guard"); a route that only inherits a guard does
+	// not carry it. On a guarded host the proxy answers 400 to a path that such
+	// a route covers only when case is ignored (pathrule.Fold; protocol
+	// 13.12). The core decides it from the rule before any closing: a route
+	// sent closed, or one the plugin refuses, keeps it. The proxy uses the flag
+	// as sent and derives nothing.
+	Guards bool `json:"guards,omitempty"`
 }
 
 // ProxyAnswer is a route's own answer: a refusal (Location empty, status 400

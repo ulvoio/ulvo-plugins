@@ -878,6 +878,7 @@ table of 0.2.
 | `routes[].allow`, `routes[].deny` | list of CIDR | `address` | ranges, masked and with IPv4 written as IPv4, at most 32 in `allow` and at most 32 in `deny` (each list on its own); deny wins |
 | `routes[].allow_set` | bool | `address` | true with an empty `allow`: everyone is allowed |
 | `hosts[].guarded` | bool | `guard` | the proxy answers 400 to a path with an ambiguous spelling (`%2f`, `%5c`, `%2e`, `%25`, `%00`, `%3b`, a raw `\` or `;`, an empty or dot segment) before it routes |
+| `routes[].guards` | bool (omitted when false) | `guard` | set by the core on a route whose own rule sets an address rule, a password, a fixed status or redirect, or a rate or `max_requests` on a path other than `/`, and on a route closed because its rule is damaged (see below); on a guarded host the proxy also answers 400 to a path that such a route covers only when case is ignored (below) |
 
 The address checked is the peer of the connection, never a header. A plugin
 refuses a table whose `policy.visitor_address_header` is set while a route
@@ -906,7 +907,8 @@ same path. The upstream URI and a `Location` are written with one encoding
    or is too long to convert (the decoded path over a third of the buffer is
    400): all 400, no route yet. More than one `Authorization` line is also
    400, on every host (13.13).
-4. Guard (400) on a guarded host, then the route.
+4. Guard (400) on a guarded host (the ambiguous spelling, then the path in
+   another case), then the route.
 5. The address check (403, reason `address`), then the route's own answer
    (reason `rule`), then rewrite and the backend.
 
@@ -933,6 +935,47 @@ route `id` and no request line, and are counted as requests no route took
 (`unrouted`). The `bad_request` reason is promised for the guarded host's
 400 only; a 400 that the proxy's own parser makes may carry it or none. The
 redirect to HTTPS of a host is no rule and no route's request either.
+
+**A guarded path in another case (round 15f-3).** Paths are matched by their
+exact letters, so a rule on `/admin` does not cover `/ADMIN`, which an
+application that ignores case serves as `/admin`. On a guarded host the proxy
+answers 400 (reason `bad_request`, the body of the guard's other 400s) when
+some route G with `guards` true covers the cleaned path when both are folded,
+does not cover it as written, and has a path longer than the path of the route
+R that matches as written (R is none when no route matches: a guard on a host
+without a route of `/` still refuses). So `/ADMIN`, `/Admin/users` and
+`/%41dmin` are 400 beside a guard on `/admin`; `/admin` is matched as before;
+a route written for `/Admin` (as long as G) is served as written; a host
+without a guard is not touched. The fold is applied to the cleaned path (the
+escapes decoded once, as the matcher sees it) and works on bytes: `A` to `Z`
+become lower case, and the byte sequences `C4 B0` (U+0130) and `C4 B1`
+(U+0131) become `i`, `C5 BF` (U+017F) becomes `s` and `E2 84 AA` (U+212A)
+becomes `k`; every other byte, `DF` and `C3 84` included, stays as it is. The
+folded strings may be shorter than the written ones; the length rule uses the
+written paths. A proxy must not use its language's own lower or upper casing.
+Exact routes fold with their exact meaning (`/LOGIN` and `/LOGIN/` are 400
+beside an exact guard on `/login`; `/LOGIN/x` is not covered). The check comes
+with the other guard 400s: before the address check (403), the password (401)
+and the limits. The access line and the counter are those of the other guard
+400: the route is the one matched as written (none when none matches), reason
+`bad_request`. Response headers, cookie flags, request headers, `max_body` and
+rewrite of a route do not follow another spelling: a path in another case that
+is served by R gets R's settings.
+
+`guards` is decided by the core from the rule before any closing: a route
+guards when its own rule sets an address rule, a password, a fixed status or
+redirect, a rate or `max_requests` (a value that sets one, not one that ends an
+inherited one). A route that only inherits a guard does not carry the flag,
+because the route it inherits from covers every path below it. A route sent
+closed (503, no rule field) or one the plugin refuses keeps it. A route whose
+stored rule cannot be read, or that is closed below such a rule, carries it too:
+what the rule guarded is not known, so another spelling of its path is not
+served by a route below. The proxy
+uses the flag as sent and derives nothing from the other fields. The fold does
+not cover accent-insensitive matching, NFKC or fullwidth letters, overlong
+UTF-8 or a second decoding. The conformance group is `rules3_case` (the
+vectors file `rules15f.json`, version 3, table `case_hosts` and `case_closed`,
+and the pure list `case`).
 
 The 403 of an address rule has the body `403 Forbidden`, no newline, as the
 401 and the 429 of 13.13 have theirs.
@@ -1222,6 +1265,17 @@ a minute are all answered, 200 or 503, and `rate` is in `zones_full`).
 seconds are refused without `max_requests`, and `rules2_cookie_flags` and
 `rules2_strip_basic` that a refusal carries neither the route's headers nor a
 cookie flag, and that `Bearer t, Basic c` loses its whole value.
+
+The cases of round 15f-3 follow (`rules3_...`; skipped, with the reason
+printed, by a plugin that does not declare `guard`): `rules3_case` (the vectors
+group of that name: every request of the tables `case_hosts` and `case_closed`
+compared in status, route, backend, upstream and reason, with the counter and
+the line of the 400, as `rules2_guard_400_counted` does),
+`rules3_case_table_change` (`/ADMIN` is 200, then 400 once a table with a guard
+on `/admin` is applied, never 200 while that table is applied again under load,
+and 200 again after the table without it) and `rules3_case_refused_route_guards`
+(a route the plugin refuses that carries `guards`: `/admin` is 503, `/ADMIN`,
+`/Admin/users` and `/%41dmin` are still 400).
 
 Listed difference of HAProxy: a raw 8-bit byte in the request line is answered
 400 by HAProxy's own parser (the percent-encoded form agrees with nginx and the

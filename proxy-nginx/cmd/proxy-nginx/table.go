@@ -62,6 +62,10 @@ type hostRec struct {
 	C string `json:"c,omitempty"`
 	G bool   `json:"g,omitempty"` // guarded: an ambiguous path spelling is a 400
 	X bool   `json:"x,omitempty"` // the host has an exact route: only then is the exact key read
+	// GD: some route of the host (or of every host) carries guards, so the list
+	// under the routes key "<host> !" is read (round 15f-3). A host without it
+	// does no case check at all.
+	GD bool `json:"gd,omitempty"`
 	// D is the most segments of any route the host can serve, its own and the
 	// ones of every host: the walk of a request starts there. Always written (0
 	// is a host with the root only); a record without it is walked in full.
@@ -252,6 +256,38 @@ func ruleFields(rt sdk.ProxyRoute, rec *routeRec, auths map[string]bool) error {
 	return nil
 }
 
+// guardRec is one guarding route for the case check of route.js, as JSON text:
+// [written path, folded path ("" when folding changes nothing), 1 for an exact
+// route]. The fold is done here, once, at load. Every byte above 0x7E is written
+// as a \u00XX escape, because njs reads a request's path as one character per
+// byte and JSON.parse must give the same characters.
+func guardRec(rt sdk.ProxyRoute) string {
+	p := normPath(rt.Path)
+	f := pathrule.Fold(p)
+	if f == p {
+		f = ""
+	}
+	rec := byteJSON(p) + "," + byteJSON(f)
+	if rt.Exact {
+		rec += ",1"
+	}
+	return "[" + rec + "]"
+}
+
+func byteJSON(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := range len(s) {
+		if c := s[i]; c < 0x20 || c > 0x7E || c == '"' || c == '\\' {
+			fmt.Fprintf(&b, "\\u%04x", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func normPath(p string) string {
 	if p == "" || p[0] != '/' {
 		p = "/" + p
@@ -295,12 +331,18 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 	seen := map[string]bool{}
 	hasExact := map[string]bool{}
 	depth := map[string]int{} // by host key; "" is the routes of every host
+	guardList := map[string][]string{}
 	for _, rt := range t.Routes {
 		h := strings.ToLower(rt.Host)
 		if rt.Exact {
 			hasExact[h] = true
 		}
 		depth[h] = max(depth[h], segments(rt.Path))
+		// The flag as the core sent it, whatever became of the route here (closed
+		// or refused): derived from nothing.
+		if rt.Guards {
+			guardList[h] = append(guardList[h], guardRec(rt))
+		}
 	}
 	for _, h := range t.Hosts {
 		k := strings.ToLower(h.Host)
@@ -317,6 +359,13 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 				seen[h.Certificate] = true
 				ids = append(ids, h.Certificate)
 			}
+		}
+		// the guards of this host, then those of every host ("" routes): the list
+		// is the host's own record, so a request reads one key and no more
+		gl := append(slices.Clone(guardList[k]), guardList[""]...)
+		if len(gl) > 0 && h.Guarded {
+			r.GD = true
+			w["routes"][k+" !"] = "[" + strings.Join(gl, ",") + "]"
 		}
 		b, _ := json.Marshal(r)
 		w["hosts"][k] = string(b)

@@ -66,6 +66,9 @@ type host struct {
 	HSTS     bool
 	Guarded  bool // the core's flag: an ambiguous path spelling is answered 400
 	HasExact bool // a route of the host is exact: the exact map is looked up for it
+	// CaseGuard (flag "c"): the host is guarded and a route of it carries
+	// guards, so a path in another case is checked (round 15f-3). Only then.
+	CaseGuard bool
 	// StripBasic: some route of the host has a password; a Basic Authorization
 	// is removed toward the application on every route of it (round 15f-2, S2).
 	StripBasic bool
@@ -83,6 +86,7 @@ type route struct {
 	MaxBody    int64
 	TimeoutMS  int64
 	Sec        byte // 'd' default, 's' strict, 'o' off
+	Guards     bool // routes[].guards as sent, kept when the route is closed (round 15f-3)
 }
 
 type backend struct {
@@ -296,7 +300,7 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		}
 		seenKey[key] = true
 		r := route{ID: rt.ID, Host: h, Path: p, Daemon: rt.ToDaemon, PlainOnly: rt.PlainOnly, AllowPlain: rt.AllowPlainHTTP,
-			MaxBody: rt.MaxBodyBytes, Sec: sec}
+			MaxBody: rt.MaxBodyBytes, Sec: sec, Guards: rt.Guards}
 		r.TimeoutMS = int64(rt.ResponseTimeoutSeconds) * 1000
 		if r.TimeoutMS == 0 {
 			// The core sends 0 for the routes that go to the daemon (its API may
@@ -359,6 +363,12 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		hr := m.Hosts[h]
 		hr.HasExact = true
 		m.Hosts[h] = hr
+	}
+	for _, r := range m.Routes {
+		if hr, ok := m.Hosts[r.Host]; ok && r.Guards && hr.Guarded && r.Host != "" {
+			hr.CaseGuard = true
+			m.Hosts[r.Host] = hr
+		}
 	}
 	return m, nil
 }

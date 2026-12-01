@@ -1,7 +1,8 @@
 package pathrule
 
-// The generator of the vectors added in round 15f-2 (version 2 of
-// testdata/rules15f.json). Run it with
+// The generator of the vectors added in rounds 15f-2 and 15f-3 (versions 2
+// and 3 of testdata/rules15f.json; 15f-3 adds the list "case", the table
+// "case_hosts" and the group rules3_case). Run it with
 //
 //	go test ./internal/pathrule -run TestGenerateVectors -update
 //
@@ -675,6 +676,234 @@ func genRequests() []VectorRequest {
 	return rs
 }
 
+// Round 15f-3 (version 3): a guarded path in another case. The expected
+// values are written out by hand, never computed with CaseShadowed.
+
+func genCases() []CaseVector {
+	admin := []GuardPath{{Path: "/admin"}}
+	login := []GuardPath{{Path: "/login", Exact: true}}
+	ab := GuardPath{Path: "/a/b"}
+	a := GuardPath{Path: "/a"}
+	c := func(name string, g []GuardPath, key string, matched int, want bool, path string) CaseVector {
+		return CaseVector{Name: "case_" + name, Guards: g, Key: key, MatchedLen: matched, Want: want, WantPath: path}
+	}
+	return []CaseVector{
+		c("prefix_upper", admin, "/ADMIN", 0, true, "/admin"),
+		c("prefix_mixed_child", admin, "/Admin/users", 0, true, "/admin"),
+		c("prefix_as_written", admin, "/admin", 6, false, ""),
+		c("prefix_child_as_written", admin, "/admin/x", 6, false, ""),
+		c("prefix_longer_name", admin, "/ADMINX", 0, false, ""),
+		c("prefix_unrelated", admin, "/other", 0, false, ""),
+		c("written_route_as_long_as_guard", admin, "/Admin/x", 6, false, ""),
+		c("written_route_longer_than_guard", admin, "/Admin/x/y", 8, false, ""),
+		c("root_guard_only_matched", []GuardPath{{}}, "/ADMIN", 0, false, ""),
+		c("root_guard_only_nothing_matched", []GuardPath{{}}, "", -1, false, ""),
+		c("no_route_matches", admin, "/ADMIN", -1, true, "/admin"),
+		c("no_route_matches_as_written", admin, "/admin", -1, false, ""),
+		c("exact_upper", login, "/LOGIN", 0, true, "/login"),
+		c("exact_as_written", login, "/login", 0, false, ""),
+		c("exact_child_is_not_covered", login, "/LOGIN/x", 0, false, ""),
+		c("nested_below_written_match", []GuardPath{ab}, "/A/B", 2, true, "/a/b"),
+		c("nested_child_below_written_match", []GuardPath{ab}, "/A/b/x", 2, true, "/a/b"),
+		c("nested_written_match_as_long", []GuardPath{ab}, "/a/B", 4, false, ""),
+		c("first_guard_in_order", []GuardPath{ab, a}, "/A/B", 0, true, "/a/b"),
+		c("first_guard_in_order_reversed", []GuardPath{a, ab}, "/A/B", 0, true, "/a"),
+		c("shorter_guard_than_match_skipped", []GuardPath{a, ab}, "/A/B", 2, true, "/a/b"),
+		c("non_ascii_is_bytes", admin, "/Ädmin", 0, false, ""),
+		c("non_ascii_inside_ascii_guard", []GuardPath{{Path: "/caf"}}, "/CAFÉ", 0, false, ""),
+		c("empty_list", nil, "/ADMIN", 0, false, ""),
+		// The wider fold: the letters whose case mapping gives an ASCII letter.
+		c("fold_dotted_capital_i", admin, "/adm\xc4\xb0n", 0, true, "/admin"),
+		c("fold_dotless_i", admin, "/adm\xc4\xb1n", 0, true, "/admin"),
+		c("fold_kelvin", []GuardPath{{Path: "/kiosk"}}, "/\xe2\x84\xaaiosk", 0, true, "/kiosk"),
+		c("fold_long_s", []GuardPath{{Path: "/users"}}, "/u\xc5\xbfers", 0, true, "/users"),
+		c("fold_long_s_child", []GuardPath{{Path: "/users"}}, "/U\xc5\xbfers/1", 0, true, "/users"),
+		c("fold_exact_kelvin", []GuardPath{{Path: "/kiosk", Exact: true}}, "/\xe2\x84\xaaiosk", 0, true, "/kiosk"),
+		c("fold_exact_kelvin_child", []GuardPath{{Path: "/kiosk", Exact: true}}, "/\xe2\x84\xaaiosk/x", 0, false, ""),
+		c("fold_shorter_than_written", admin, "/adm\xc4\xb0n/x", 0, true, "/admin"),
+		c("fold_other_dotted_letter", admin, "/adm\xc4\xb2n", 0, false, ""),
+		c("fold_sharp_s_is_not_folded", []GuardPath{{Path: "/strasse"}}, "/stra\xc3\x9fe", 0, false, ""),
+		c("fold_written_match_as_long", admin, "/adm\xc4\xb0n", 6, false, ""),
+		// A guard written with a capital letter: the guard's own path is folded
+		// too (the half of the rule that no lower-case guard holds).
+		c("guard_written_upper_request_lower", []GuardPath{{Path: "/Admin"}}, "/admin", 0, true, "/Admin"),
+		c("guard_written_upper_as_written", []GuardPath{{Path: "/Admin"}}, "/Admin", 0, false, ""),
+		c("exact_guard_written_upper_request_upper", []GuardPath{{Path: "/Login", Exact: true}}, "/LOGIN", 0, true, "/Login"),
+		// An exact and a prefix guard on one path.
+		c("exact_and_prefix_same_path", []GuardPath{{Path: "/admin", Exact: true}, {Path: "/admin"}}, "/ADMIN/x", 0, true, "/admin"),
+	}
+}
+
+// caseTable has one host per scenario, so that one table serves the group.
+func caseTables() map[string]VectorTable {
+	deny := []string{"203.0.113.0/24"} // a range no test peer is in: the guard never refuses a peer, it only guards
+	host := func(h string, guarded bool) VectorHost {
+		return VectorHost{Host: h, TLS: "self-signed", Guarded: guarded}
+	}
+	route := func(id, h, path, backend string, f Fields, guards bool) VectorRoute {
+		return VectorRoute{ID: id, Host: h, Path: path, Backend: backend, Guards: guards, Fields: f}
+	}
+	guard := Fields{Deny: deny}
+	exactGuard := Fields{Exact: true, Deny: deny}
+	return map[string]VectorTable{
+		"case_hosts": {
+			Hosts: []VectorHost{
+				host("prefix.example.test", true), host("exact.example.test", true), host("twin.example.test", true),
+				host("rootonly.example.test", true), host("open.example.test", false), host("nested.example.test", true),
+				host("noroot.example.test", true), host("fold.example.test", true),
+				host("capital.example.test", true), host("stack.example.test", true), host("both.example.test", true),
+			},
+			Routes: []VectorRoute{
+				route("r-prefix-root", "prefix.example.test", "", "b", Fields{}, false),
+				route("r-prefix-admin", "prefix.example.test", "/admin", "a", guard, true),
+				route("r-prefix-public", "prefix.example.test", "/admin/public", "c", Fields{AllowSet: true}, false),
+				route("r-exact-root", "exact.example.test", "", "b", Fields{}, false),
+				route("r-exact-login", "exact.example.test", "/login", "a", exactGuard, true),
+				route("r-twin-root", "twin.example.test", "", "b", Fields{}, false),
+				route("r-twin-admin", "twin.example.test", "/admin", "a", guard, true),
+				route("r-twin-written", "twin.example.test", "/Admin", "c", Fields{}, false),
+				route("r-rootonly-root", "rootonly.example.test", "", "b", guard, true),
+				route("r-open-root", "open.example.test", "", "b", Fields{}, false),
+				route("r-open-admin", "open.example.test", "/admin", "a", Fields{}, false),
+				route("r-nested-root", "nested.example.test", "", "b", Fields{}, false),
+				route("r-nested-short", "nested.example.test", "/A", "c", Fields{}, false),
+				route("r-nested-ab", "nested.example.test", "/a/b", "a", guard, true),
+				route("r-noroot-admin", "noroot.example.test", "/admin", "a", guard, true),
+				route("r-fold-root", "fold.example.test", "", "b", Fields{}, false),
+				route("r-fold-kiosk", "fold.example.test", "/kiosk", "a", guard, true),
+				route("r-fold-users", "fold.example.test", "/users", "a", guard, true),
+				route("r-fold-strasse", "fold.example.test", "/strasse", "a", guard, true),
+				// Guards written with a capital letter.
+				route("r-capital-root", "capital.example.test", "", "b", Fields{}, false),
+				route("r-capital-admin", "capital.example.test", "/Admin", "a", guard, true),
+				route("r-capital-login", "capital.example.test", "/Login", "c", exactGuard, true),
+				// A guard below a guard.
+				route("r-stack-root", "stack.example.test", "", "b", Fields{}, false),
+				route("r-stack-a", "stack.example.test", "/a", "a", guard, true),
+				route("r-stack-ab", "stack.example.test", "/a/b", "c", guard, true),
+				// An exact and a prefix guard on one path.
+				route("r-both-root", "both.example.test", "", "b", Fields{}, false),
+				route("r-both-prefix", "both.example.test", "/admin", "a", guard, true),
+				route("r-both-exact", "both.example.test", "/admin", "c", exactGuard, true),
+			},
+		},
+		// A route the core closed: sent with guards true, no backend and no
+		// rule field at all, so it answers 503 as written and the proxy must
+		// not derive the guard from the fields (the flag is decided from the
+		// rule before any closing).
+		"case_closed": {
+			Hosts: []VectorHost{host("closed.example.test", true)},
+			Routes: []VectorRoute{
+				route("r-closed-root", "closed.example.test", "", "b", Fields{}, false),
+				route("r-closed-admin", "closed.example.test", "/admin", "", Fields{}, true),
+			},
+		},
+	}
+}
+
+func genCaseRequests() []VectorRequest {
+	q := func(name, host, raw string, w VectorWant) VectorRequest {
+		if w.Headers == nil {
+			w.Headers = map[string]string{}
+		}
+		if w.Absent == nil {
+			w.Absent = []string{}
+		}
+		table := "case_hosts"
+		if host == "closed" {
+			table = "case_closed"
+		}
+		return VectorRequest{Name: "case/" + name + "/443", Group: "rules3_case", Table: table, Scheme: "https", Host: host + ".example.test",
+			Method: "GET", Raw: raw, Peer: "127.0.0.1", Headers: map[string]string{}, Repeat: 1, Want: w}
+	}
+	bad := func(route string) VectorWant { return VectorWant{Status: 400, Route: route, Reason: "bad_request"} }
+	ok := func(route, backend, up string) VectorWant {
+		return VectorWant{Status: 200, Route: route, Backend: backend, Upstream: up}
+	}
+	return []VectorRequest{
+		// A prefix guard on /admin, a route of / and a child that opens a path.
+		q("prefix_upper", "prefix", "/ADMIN", bad("r-prefix-root")),
+		q("prefix_mixed_child", "prefix", "/Admin/users", bad("r-prefix-root")),
+		q("prefix_encoded_letter", "prefix", "/%41dmin", bad("r-prefix-root")),
+		q("prefix_upper_slash", "prefix", "/ADMIN/", bad("r-prefix-root")),
+		q("prefix_as_written", "prefix", "/admin", ok("r-prefix-admin", "a", "/admin")),
+		q("prefix_child_as_written", "prefix", "/admin/x", ok("r-prefix-admin", "a", "/admin/x")),
+		q("prefix_longer_name", "prefix", "/ADMINX", ok("r-prefix-root", "b", "/ADMINX")),
+		q("prefix_unrelated", "prefix", "/other", ok("r-prefix-root", "b", "/other")),
+		q("prefix_opened_child", "prefix", "/admin/public", ok("r-prefix-public", "c", "/admin/public")),
+		q("prefix_opened_child_upper_tail", "prefix", "/admin/PUBLIC", ok("r-prefix-admin", "a", "/admin/PUBLIC")),
+		q("prefix_opened_child_upper_head", "prefix", "/ADMIN/public", bad("r-prefix-root")),
+		q("prefix_non_ascii", "prefix", "/%C3%84dmin", ok("r-prefix-root", "b", "/%C3%84dmin")),
+		// An exact guard on /login.
+		q("exact_as_written", "exact", "/login", ok("r-exact-login", "a", "/login")),
+		q("exact_upper", "exact", "/LOGIN", bad("r-exact-root")),
+		q("exact_upper_slash", "exact", "/LOGIN/", bad("r-exact-root")),
+		q("exact_upper_child", "exact", "/LOGIN/x", ok("r-exact-root", "b", "/LOGIN/x")),
+		q("exact_child", "exact", "/login/x", ok("r-exact-root", "b", "/login/x")),
+		// Two routes that differ only in case: /Admin is written, unguarded.
+		q("twin_written_case", "twin", "/Admin/x", ok("r-twin-written", "c", "/Admin/x")),
+		q("twin_written_case_exact_path", "twin", "/Admin", ok("r-twin-written", "c", "/Admin")),
+		q("twin_upper", "twin", "/ADMIN", bad("r-twin-root")),
+		q("twin_guard", "twin", "/admin", ok("r-twin-admin", "a", "/admin")),
+		// A guard on / alone: nothing is refused.
+		q("rootonly_upper", "rootonly", "/ADMIN", ok("r-rootonly-root", "b", "/ADMIN")),
+		q("rootonly_mixed_child", "rootonly", "/Admin/x", ok("r-rootonly-root", "b", "/Admin/x")),
+		// A host without a guard is not touched.
+		q("open_upper", "open", "/ADMIN", ok("r-open-root", "b", "/ADMIN")),
+		q("open_as_written", "open", "/admin", ok("r-open-admin", "a", "/admin")),
+		// A guard nested below a longer, unguarded match.
+		q("nested_upper", "nested", "/A/B", bad("r-nested-short")),
+		q("nested_upper_child", "nested", "/A/b/x", bad("r-nested-short")),
+		q("nested_lower_prefix_upper_tail", "nested", "/a/B", bad("r-nested-root")),
+		q("nested_as_written", "nested", "/a/b", ok("r-nested-ab", "a", "/a/b")),
+		q("nested_other_below_written", "nested", "/A/c", ok("r-nested-short", "c", "/A/c")),
+		// A host with a guard and no route of /.
+		q("noroot_upper", "noroot", "/ADMIN", bad("")),
+		q("noroot_as_written", "noroot", "/admin", ok("r-noroot-admin", "a", "/admin")),
+		q("noroot_other", "noroot", "/other", VectorWant{Status: 404}),
+		// The wider fold, and a letter that must not be folded.
+		q("prefix_dotted_capital_i", "prefix", "/adm%C4%B0n", bad("r-prefix-root")),
+		q("prefix_dotless_i", "prefix", "/adm%C4%B1n", bad("r-prefix-root")),
+		q("fold_kelvin", "fold", "/%E2%84%AAiosk", bad("r-fold-root")),
+		q("fold_long_s", "fold", "/u%C5%BFers", bad("r-fold-root")),
+		q("fold_long_s_child", "fold", "/U%C5%BFers/1", bad("r-fold-root")),
+		q("fold_kiosk_as_written", "fold", "/kiosk", ok("r-fold-kiosk", "a", "/kiosk")),
+		q("fold_sharp_s_byte", "fold", "/stra%DFe", ok("r-fold-root", "b", "/stra%DFe")),
+		q("fold_sharp_s_utf8", "fold", "/stra%C3%9Fe", ok("r-fold-root", "b", "/stra%C3%9Fe")),
+		q("fold_sharp_s_upper", "fold", "/STRASSE", bad("r-fold-root")),
+		// Lower-case hex of the same letter, beside the guard on /admin.
+		q("prefix_dotted_capital_i_lower_hex", "prefix", "/adm%c4%b0n", bad("r-prefix-root")),
+		// A fold letter with a trailing slash.
+		q("fold_long_s_slash", "fold", "/u%C5%BFers/", bad("r-fold-root")),
+		// Guards written with a capital letter: /Admin (prefix) and /Login (exact).
+		q("capital_lower", "capital", "/admin", bad("r-capital-root")),
+		q("capital_upper", "capital", "/ADMIN", bad("r-capital-root")),
+		q("capital_as_written", "capital", "/Admin", ok("r-capital-admin", "a", "/Admin")),
+		q("capital_lower_child", "capital", "/admin/x", bad("r-capital-root")),
+		q("capital_child_as_written", "capital", "/Admin/x", ok("r-capital-admin", "a", "/Admin/x")),
+		q("capital_exact_lower", "capital", "/login", bad("r-capital-root")),
+		q("capital_exact_upper_slash", "capital", "/LOGIN/", bad("r-capital-root")),
+		q("capital_exact_as_written", "capital", "/Login", ok("r-capital-login", "c", "/Login")),
+		// A guard below a guard: the longer one refuses what the shorter one matches as written.
+		q("stack_upper_head", "stack", "/A/b", bad("r-stack-root")),
+		q("stack_upper_tail", "stack", "/a/B", bad("r-stack-a")),
+		q("stack_upper_both", "stack", "/A/B", bad("r-stack-root")),
+		q("stack_as_written", "stack", "/a/b", ok("r-stack-ab", "c", "/a/b")),
+		q("stack_short_as_written", "stack", "/a/c", ok("r-stack-a", "a", "/a/c")),
+		// An exact and a prefix guard on one path.
+		q("both_upper", "both", "/ADMIN", bad("r-both-root")),
+		q("both_upper_child", "both", "/ADMIN/x", bad("r-both-root")),
+		q("both_exact_as_written", "both", "/admin", ok("r-both-exact", "c", "/admin")),
+		q("both_prefix_as_written", "both", "/admin/x", ok("r-both-prefix", "a", "/admin/x")),
+		// A closed guarding route still guards.
+		q("closed_as_written", "closed", "/admin", VectorWant{Status: 503, Route: "r-closed-admin", Reason: "no_backend"}),
+		q("closed_child_as_written", "closed", "/admin/x", VectorWant{Status: 503, Route: "r-closed-admin", Reason: "no_backend"}),
+		q("closed_upper", "closed", "/ADMIN", bad("r-closed-root")),
+		q("closed_mixed_child", "closed", "/Admin/x", bad("r-closed-root")),
+		q("closed_other", "closed", "/other", ok("r-closed-root", "b", "/other")),
+	}
+}
+
 func TestGenerateVectors(t *testing.T) {
 	if !*update {
 		t.Skip("run with -update to regenerate testdata/rules15f.json")
@@ -710,7 +939,13 @@ func TestGenerateVectors(t *testing.T) {
 	for _, q := range genRequests() {
 		reqAny = append(reqAny, q)
 	}
-	merge("requests", func(m map[string]json.RawMessage) bool { return strings.HasPrefix(rawString(m["group"]), "rules2_") }, reqAny)
+	for _, q := range genCaseRequests() {
+		reqAny = append(reqAny, q)
+	}
+	merge("requests", func(m map[string]json.RawMessage) bool {
+		g := rawString(m["group"])
+		return strings.HasPrefix(g, "rules2_") || strings.HasPrefix(g, "rules3_")
+	}, reqAny)
 
 	// The tables: those of round 15f-2 are replaced as a whole.
 	var tables map[string]json.RawMessage
@@ -719,6 +954,9 @@ func TestGenerateVectors(t *testing.T) {
 	}
 	order := orderedKeys(getDoc(doc, "tables"))
 	newTables := passwordTables()
+	for name, tb := range caseTables() {
+		newTables[name] = tb
+	}
 	for _, name := range sortedKeys(newTables) {
 		tb := newTables[name]
 		tables[name] = marshalNoEscape(tb)
@@ -748,6 +986,7 @@ func TestGenerateVectors(t *testing.T) {
 	doc = setDoc(doc, "window", genWindows())
 	doc = setDoc(doc, "cookie", genCookies())
 	doc = setDoc(doc, "cache", genCaches())
+	doc = setDoc(doc, "case", genCases())
 
 	out := writeDoc(doc)
 	if err := os.WriteFile(path, out, 0o644); err != nil {

@@ -386,6 +386,7 @@ func fileTable(vt pathrule.VectorTable) ruleTable {
 		for _, vr := range vt.Routes {
 			r := bk.route(vr.ID, vr.Host, vr.Path, vr.Backend)
 			r.AllowPlainHTTP = vr.AllowPlainHTTP
+			r.Guards = vr.Guards
 			if vr.MaxBodyBytes > 0 {
 				r.MaxBodyBytes = vr.MaxBodyBytes
 			}

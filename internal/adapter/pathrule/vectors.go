@@ -14,10 +14,10 @@ import (
 // VectorsSHA256 is the SHA-256 of testdata/rules15f.json (the same file, byte
 // for byte, in the core and in the plugins repository, and the same constant).
 // A test in each repository holds the file to it.
-const VectorsSHA256 = "39b5ea61fe5b3879e558a5c652b2f68219561c84d4430ba760fc18e30d13433a"
+const VectorsSHA256 = "9fe690a5b258deafe5e69d986a15032080eff2755d4110a54f4e126fe6d891bc"
 
 // VectorsVersion is the version of the vectors file's format.
-const VectorsVersion = 2
+const VectorsVersion = 3
 
 // The groups of requests, one per conformance case.
 var VectorGroups = []string{
@@ -30,6 +30,8 @@ var VectorGroups = []string{
 	"rules2_cache_private", "rules2_strip_basic", "rules2_rate_border",
 	"rules2_in_flight", "rules2_long_timeout", "rules2_cookie_flags",
 	"rules2_request_headers", "rules2_order", "rules2_guarded_limits",
+	// Round 15f-3.
+	"rules3_case",
 }
 
 // GroupSkipReason says why the core cannot run the requests of a group yet:
@@ -40,6 +42,8 @@ func GroupSkipReason(group string) string {
 	switch {
 	case strings.HasPrefix(group, "rules2_"):
 		return "round 15f-2: run by the rules2_ cases of the proxy suite, not by the rules_ ones"
+	case strings.HasPrefix(group, "rules3_"):
+		return "round 15f-3: run by the tester's own test in the core and by the rules3 cases of the proxy suite, not by the rules_ ones"
 	case group == "rules_failure_modes" || group == "rules_refuse_vectors" || group == "rules_features_hello":
 		return "needs a real proxy"
 	}
@@ -48,26 +52,6 @@ func GroupSkipReason(group string) string {
 
 // The peers a request may come from: the runner binds that local address.
 var VectorPeers = []string{"127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"}
-
-// SkippedTables lists the tables that only the requests of skipped round
-// 15f-2 groups use (see [GroupSkipReason]), with the reason: a runner that
-// builds the tables of the file builds the others and leaves these out until
-// the track code that holds their fields has merged.
-func (v Vectors) SkippedTables() map[string]string {
-	out := map[string]string{}
-	used := map[string]bool{}
-	for _, q := range v.Requests {
-		if strings.HasPrefix(q.Group, "rules2_") {
-			out[q.Table] = GroupSkipReason(q.Group)
-		} else {
-			used[q.Table] = true
-		}
-	}
-	for name := range used {
-		delete(out, name)
-	}
-	return out
-}
 
 // Vectors is the shared test file: pure functions are checked by [Vectors.Run];
 // tables and requests are run against a real proxy and against the core's
@@ -92,6 +76,22 @@ type Vectors struct {
 	Window    []WindowVector    `json:"window"`
 	Cookie    []CookieVector    `json:"cookie"`
 	Cache     []CacheVector     `json:"cache"`
+
+	// Round 15f-3 (version 3).
+	Case []CaseVector `json:"case"`
+}
+
+// CaseVector: the guards of a host in table form, the lookup key of a request
+// (Key of its cleaned path), the length of the path of the route that matches
+// as written (-1: none), and whether [CaseShadowed] refuses it (Want) with the
+// path of the guard it names (WantPath, "" for the root).
+type CaseVector struct {
+	Name       string      `json:"name"`
+	Guards     []GuardPath `json:"guards"`
+	Key        string      `json:"key"`
+	MatchedLen int         `json:"matched_len"`
+	Want       bool        `json:"want"`
+	WantPath   string      `json:"want_path"`
 }
 
 // BasicVector: an Authorization header, the user it names and how it reads:
@@ -242,6 +242,7 @@ type VectorRoute struct {
 	AllowPlainHTTP         bool   `json:"allow_plain_http,omitempty"`
 	MaxBodyBytes           int64  `json:"max_body_bytes,omitempty"`
 	ResponseTimeoutSeconds int    `json:"response_timeout_seconds,omitempty"`
+	Guards                 bool   `json:"guards,omitempty"` // the core's decision, as routes[].guards (round 15f-3)
 	Fields
 }
 
@@ -409,7 +410,33 @@ func (v Vectors) Run() []string {
 			bad("refuse %s: want a problem on %q, got %v", r.Name, r.Field, ps)
 		}
 	}
-	return append(fails, v.run2()...)
+	fails = append(fails, v.run2()...)
+	for _, c := range v.Case {
+		g, ok := CaseShadowed(c.Guards, c.Key, c.MatchedLen)
+		if ok != c.Want || ok && g.Path != c.WantPath {
+			bad("case %s: got %q, %v; want %q, %v", c.Name, g.Path, ok, c.WantPath, c.Want)
+		}
+	}
+	return append(fails, v.runTables3()...)
+}
+
+// runTables3 checks the guards flag of the tables: a route that guards makes
+// its host guarded. (The core decides which routes guard, see its guards
+// function; the tables of round 15f-1 and 15f-2 carry no flag.)
+func (v Vectors) runTables3() []string {
+	var fails []string
+	for name, t := range v.Tables {
+		guarded := map[string]bool{}
+		for _, h := range t.Hosts {
+			guarded[h.Host] = h.Guarded
+		}
+		for _, r := range t.Routes {
+			if r.Guards && !guarded[r.Host] {
+				fails = append(fails, fmt.Sprintf("table %s: route %s guards but its host %s is not guarded", name, r.ID, r.Host))
+			}
+		}
+	}
+	return fails
 }
 
 // run2 checks the groups of round 15f-2 that are pure functions, and the

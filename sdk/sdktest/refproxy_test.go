@@ -39,6 +39,9 @@ type refSnap struct {
 	rr    map[string]*atomic.Uint32
 	auth  map[string]pathrule.AuthRecord
 	acc   map[string]string // route id -> access mode
+	// the paths of the routes that carry guards, per host (round 15f-3); the
+	// flag is used as sent, never derived from the other fields
+	guards map[string][]pathrule.GuardPath
 }
 
 type refProxy struct {
@@ -148,7 +151,7 @@ func (p *refProxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplie
 	t = split.Table
 	s := &refSnap{table: t, hosts: map[string]sdk.ProxyHost{}, byHst: map[string][]sdk.ProxyRoute{},
 		certs: map[string]*tls.Certificate{}, rr: map[string]*atomic.Uint32{},
-		auth: map[string]pathrule.AuthRecord{}, acc: map[string]string{}}
+		auth: map[string]pathrule.AuthRecord{}, acc: map[string]string{}, guards: map[string][]pathrule.GuardPath{}}
 	for _, a := range t.Auth {
 		s.auth[a.ID] = adapter.AuthRecord(a)
 	}
@@ -174,6 +177,9 @@ func (p *refProxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplie
 		h := strings.ToLower(r.Host)
 		r.Path = pathrule.Key(r.Path) // "/" is the root, which is "" for pathrule
 		s.byHst[h] = append(s.byHst[h], r)
+		if r.Guards {
+			s.guards[h] = append(s.guards[h], pathrule.GuardPath{Path: r.Path, Exact: r.Exact})
+		}
 		s.rr[r.ID] = new(atomic.Uint32)
 	}
 	for _, l := range s.byHst {
@@ -452,8 +458,20 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				break
 			}
 		}
+		// a path of another case that a guard covers when both are folded (round
+		// 15f-3): the route is the one matched as written, none when none matches
+		matched := -1
+		if route != nil {
+			matched = len(route.Path)
+		}
+		_, shadowed := pathrule.CaseShadowed(snap.guards[hkey], key, matched)
+		shadowed = shadowed && h.Guarded
 		if route == nil {
-			p.countUnrouted(w, r, start)
+			if shadowed {
+				p.refuseUnrouted(w, http.StatusBadRequest, "bad request", start)
+			} else {
+				p.countUnrouted(w, r, start)
+			}
 			return
 		}
 		// a route with a password on a host with TLS never answers its 401 on
@@ -470,7 +488,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if h.Guarded && pathrule.Ambiguous(rawPath) {
+		if h.Guarded && (pathrule.Ambiguous(rawPath) || shadowed) {
 			// the 400 of the guard has the id of the route the cleaned path chose
 			p.refuseWith(w, r, route, start, http.StatusBadRequest, sdk.ReasonBadRequest, "bad request", nil, "req-"+strconv.FormatUint(rid.Add(1), 36))
 			return

@@ -145,6 +145,28 @@ func TestCheckPath(t *testing.T) {
 	}
 }
 
+func TestReservedPathIsRefusedInAnyCase(t *testing.T) {
+	for _, p := range []string{
+		"/.podos-x", "/.PODOS-x", "/.Podos-ui", "/.podos-",
+		"/.well-known/acme-challenge", "/.WELL-KNOWN/acme-challenge/tok", "/.well-known/ACME-Challenge",
+		"/.well-Known/acme-challenge", // the Kelvin sign folds to "k"
+		"/.Podos-İ",
+	} {
+		if err := ReservedPath(p); err == nil {
+			t.Errorf("ReservedPath(%q) = nil, want a refusal", p)
+		}
+	}
+	for _, p := range []string{"/.podo", "/.podosx", "/.well-known", "/.well-known/acme-challengex", "/x/.podos-x", "/PODOS"} {
+		if err := ReservedPath(p); err != nil {
+			t.Errorf("ReservedPath(%q) = %v, want none", p, err)
+		}
+	}
+	e1, e2 := ReservedPath("/.podos-x"), ReservedPath("/.PODOS-x")
+	if e1 == nil || e2 == nil || e1.Error() != e2.Error() {
+		t.Errorf("the texts differ: %v / %v", e1, e2)
+	}
+}
+
 func TestRanges(t *testing.T) {
 	for in, want := range map[string]string{
 		"203.0.113.0/24": "203.0.113.0/24", "203.0.113.77/24": "203.0.113.0/24", "198.51.100.7": "198.51.100.7/32",
