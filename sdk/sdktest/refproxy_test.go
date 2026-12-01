@@ -630,7 +630,10 @@ func (p *refProxy) flusher() {
 		}
 		if len(out) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = p.client.ProxyRequests(ctx, out)
+			p.mu.Lock()
+			cl := p.client
+			p.mu.Unlock()
+			_ = cl.ProxyRequests(ctx, out)
 			cancel()
 		}
 	}
