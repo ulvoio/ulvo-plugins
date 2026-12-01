@@ -1,5 +1,6 @@
 /bin/
 /proxy-haproxy/proxy-haproxy
+/proxy-nginx/proxy-nginx
 *.test
 *.out
 .DS_Store

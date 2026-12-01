@@ -29,7 +29,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 	exe := os.Getenv("PODOS_PROXY_EXE")
 	if exe == "" {
 		exe = filepath.Join(t.TempDir(), "proxy-haproxy")
-		if out, err := exec.Command("go", "build", "-o", exe, "./cmd/proxy-haproxy").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-tags", "podostest", "-o", exe, "./cmd/proxy-haproxy").CombinedOutput(); err != nil {
 			t.Fatalf("build: %v\n%s", err, out)
 		}
 	}
@@ -43,7 +43,14 @@ func target(t *testing.T) sdktest.ProxyTarget {
 		},
 		Manifest: sdktest.Manifest{Name: "proxy-haproxy", Version: "0.1.0", Protocols: []string{"0.3"},
 			ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"},
-			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard"}},
+			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
+				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout"}},
+		Control: func(dir string) sdktest.ProxyTestControl {
+			if os.Getenv("PODOS_PROXY_EXE") != "" && !exeHasHooks(exe) {
+				return nil // the image's adapter is a product build: no fault hooks
+			}
+			return control{dir}
+		},
 		Start: func(t testing.TB, dir string) func() {
 			work, err := os.MkdirTemp("", "ph")
 			if err != nil {
@@ -51,7 +58,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 			}
 			cmd := exec.Command(exe)
 			cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+dir, "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
-			cmd.Stderr = os.Stderr
+			cmd.Stderr = stderrFor(dir)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}

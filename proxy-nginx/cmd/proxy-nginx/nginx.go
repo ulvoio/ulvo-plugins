@@ -35,6 +35,10 @@ type nginx struct {
 	// logLost counts the warnings nginx wrote for a log line it could not send
 	// to the log socket; it is not reset at a restart (a total that only grows).
 	logLost atomic.Uint64
+	// marks counts the fixed markers of route.js on nginx's stderr (round 15f-2);
+	// workerDied is called when nginx says a worker exited on a signal (may be nil).
+	marks      markCounts
+	workerDied func()
 
 	version string
 	pid     atomic.Int64 // 0 when not running
@@ -99,7 +103,8 @@ func (n *nginx) start() error {
 		_ = pr.Close()
 		return err
 	}
-	go func() { adapter.FilterKeys(pr, os.Stderr, n.busy, func() { n.logLost.Add(1) }); _ = pr.Close() }()
+	out := &markWriter{w: os.Stderr, counts: &n.marks, workers: n.workerDied}
+	go func() { adapter.FilterKeys(pr, out, n.busy, func() { n.logLost.Add(1) }); _ = pr.Close() }()
 	n.since = time.Now()
 	n.done = make(chan struct{})
 	done := n.done
@@ -194,6 +199,23 @@ func (n *nginx) post(b setBody) error {
 	}
 	if resp.Status != 200 {
 		return fmt.Errorf("control HTTP %d: %s", resp.Status, strings.TrimSpace(string(resp.Body)))
+	}
+	return nil
+}
+
+// postRaw posts a JSON body to a path of the control socket (reap).
+func (n *nginx) postRaw(path string, body []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), ctlTimeout)
+	defer cancel()
+	resp, err := n.hc.Do(ctx, h1.MethodPost, path, [][2]string{{"Content-Type", "application/json"}}, body, 512)
+	if err == nil || errors.Is(err, h1.ErrTooLarge) {
+		n.ctlCalls.Add(1)
+	}
+	if err != nil {
+		return err
+	}
+	if resp.Status != 200 {
+		return fmt.Errorf("control HTTP %d", resp.Status)
 	}
 	return nil
 }

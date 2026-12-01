@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -73,6 +74,13 @@ func (p *proxy) push(ctx context.Context, w state, ids []string, gen uint64) err
 	if err := p.preflight(w); err != nil {
 		return err
 	}
+	// The passwords come before the routes that name them (a route whose record
+	// is not there answers 503, never passes) and go after them. A record that
+	// cannot be written is deleted: its routes close, and the old password is
+	// never in force beside a new one that did not fit.
+	if err := p.pushAuth(w["auth"]); err != nil {
+		return err
+	}
 	var undo []undoEntry
 	for _, z := range []string{"routes", "hosts"} {
 		if err := p.setZone(z, w[z], &undo); err != nil {
@@ -82,7 +90,7 @@ func (p *proxy) push(ctx context.Context, w state, ids []string, gen uint64) err
 	if err := n.post(setBody{Z: "hosts", Set: map[string]string{" gen": strconv.FormatUint(gen, 10)}}); err != nil {
 		return p.rollback(err, undo)
 	}
-	for _, z := range []string{"routes", "hosts"} {
+	for _, z := range []string{"routes", "hosts", "auth"} {
 		if err := p.delZone(z, w[z]); err != nil {
 			return err
 		}
@@ -100,6 +108,42 @@ func (p *proxy) push(ctx context.Context, w state, ids []string, gen uint64) err
 		for _, k := range gone {
 			delete(p.have["certs"], k)
 		}
+	}
+	return nil
+}
+
+// pushAuth writes the changed password records, one call each (a record is
+// replaced in one write, so no request sees half of it, and a failure is known
+// for its record). A record that cannot be written is deleted, so that the
+// routes naming it answer 503; its id is kept in p.authFailed for the answer
+// (refused, "auth record not written"). When even the delete fails the push
+// fails, and the old table stays what the core sees.
+func (p *proxy) pushAuth(want map[string]string) error {
+	p.authFailed = nil
+	n := p.api()
+	asked, failAll := false, false
+	for _, id := range slices.Sorted(maps.Keys(want)) {
+		if old, ok := p.have["auth"][id]; ok && old == want[id] {
+			continue
+		}
+		if !asked {
+			asked, failAll = true, p.failAuthRound()
+		}
+		var err error
+		if failAll {
+			err = errors.New("the write of the record failed (test build)")
+		} else {
+			err = n.post(setBody{Z: "auth", Set: map[string]string{id: want[id]}})
+		}
+		if err != nil {
+			if derr := n.post(setBody{Z: "auth", Del: []string{id}}); derr != nil {
+				return fmt.Errorf("the password record %s could not be written or removed", id)
+			}
+			delete(p.have["auth"], id)
+			p.authFailed = append(p.authFailed, id)
+			continue
+		}
+		p.have["auth"][id] = want[id]
 	}
 	return nil
 }

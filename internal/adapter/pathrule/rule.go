@@ -18,7 +18,14 @@ type Rule struct {
 	Allow           *[]string `json:"allow,omitempty"` // nil: not set; empty: everyone
 	Deny            *[]string `json:"deny,omitempty"`
 	MaxBody         string    `json:"max_body,omitempty"` // the manifest's size spelling
-	Timeout         int       `json:"timeout,omitempty"`  // seconds: 5, 15, 60 or 300
+	Timeout         int       `json:"timeout,omitempty"`  // seconds: 5, 15, 60, 300 or 3600 (see CheckLongTimeout)
+
+	// Round 15f-2.
+	BasicAuth      *BasicAuth  `json:"basic_auth,omitempty"`      // JSON false: Off
+	Rate           string      `json:"rate,omitempty"`            // "N/s", "N/m", "off"
+	MaxRequests    *int        `json:"max_requests,omitempty"`    // 0: off (ends an inherited one)
+	Cookies        *Cookies    `json:"cookies,omitempty"`         // {}: ends an inherited one
+	RequestHeaders *ReqHeaders `json:"request_headers,omitempty"` // {}: ends an inherited one
 }
 
 // Redirect is the object form of a rule's redirect. The manifest also accepts
@@ -47,6 +54,13 @@ type Fields struct {
 	Allow            []string     `json:"allow,omitempty"` // canonical ranges; AllowSet tells nil from empty
 	AllowSet         bool         `json:"allow_set,omitempty"`
 	Deny             []string     `json:"deny,omitempty"`
+
+	// Round 15f-2, the wire's names.
+	Auth           string          `json:"auth,omitempty"` // id of an entry of the table's auth list ("a-...")
+	Rate           *RateLimit      `json:"rate,omitempty"`
+	MaxRequests    *InFlight       `json:"max_requests,omitempty"`
+	Cookies        *Cookies        `json:"cookies,omitempty"` // nil or all false: none
+	RequestHeaders *WireReqHeaders `json:"request_headers,omitempty"`
 }
 
 // Answer is a route's own answer: a refusal (Location empty, a status of 400
@@ -88,14 +102,14 @@ const (
 	MaxHeaderNames    = 16        // names of response_headers in one rule
 	MaxHeaderValue    = 2048
 	MaxRedirectBytes  = 2048
-	MaxTimeoutSeconds = 300
+	MaxTimeoutSeconds = 3600 // the last of Timeouts; 3600 needs max_requests (CheckLongTimeout)
 	MaxPathBytes      = 1024
 	MaxBodyBytes      = int64(16) << 30
 )
 
 // Timeouts lists the values of a rule's timeout (seconds). nginx can only
 // take steps, so the rule takes the steps on both proxies.
-var Timeouts = []int{5, 15, 60, 300}
+var Timeouts = []int{5, 15, 60, 300, 3600}
 
 // ClosedResponseHeaders lists, in lower case, the response header names a rule
 // may not set, add or remove. Any name that starts with "podos-" is refused
@@ -108,7 +122,8 @@ var ClosedResponseHeaders = []string{
 
 // Features is the closed set of rule features a proxy plugin declares in its
 // hello.
-var Features = []string{"exact", "rewrite", "answer", "response_headers", "address", "guard"}
+var Features = []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
+	"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout"}
 
 // Prefixes that no rule or domain entry may use.
 const (

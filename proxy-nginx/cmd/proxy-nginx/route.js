@@ -18,11 +18,34 @@
 var BODY = [1048576, 33554432, 1073741824, 17179869184];   // tiers of client_max_body_size; index 4 = none
 var TIME = [5, 15, 60, 300, 3600];                           // tiers of proxy_read_timeout, in seconds
 
-// n = 0 means "no limit" for the body (the last tier, 0) and "the daemon decides" for the timeout (the longest)
+// n = 0 (not set) is the tier the caller names in none: for the body the last
+// one (no limit); for the timeout see timeTier
 function tierOf(list, n, none) {
   if (!(n > 0)) { return none; }
   for (var i = 0; i < list.length; i++) { if (n <= list[i]) { return i; } }
   return list.length - 1;
+}
+
+var LONG_TIER = TIME.length - 1;   // 3600 s: only for a route with max_requests, and the daemon's own routes
+var PLAIN_TIERS = TIME.slice(0, LONG_TIER);   // 5, 15, 60, 300
+
+var MAX_LONG_FLIGHT = 100;   // pathrule.MaxLongInFlight
+var DEFAULT_TIER = 2;        // 60 s: a service route sent with no timeout (the core's default)
+
+// timeTier is the index of the proxy_read_timeout tier of a request of route
+// rt. The 3600 s tier (the long timeout, pathrule.LongTimeout) is given only
+// to a route that has max_requests of 1 to 100 (the adapter refuses a timeout
+// over 300 without it), when its timeout is over 300 or when the request is an
+// upgrade (an idle WebSocket); and to a route of the daemon with no timeout (0:
+// the daemon decides, its streams are idle between lines). Any other route has
+// at most the 300 s tier: a timeout between two tiers is rounded up, a missing
+// one is 60, and an upgrade is 300 whatever the route's shorter timeout is.
+function timeTier(rt, upgrade) {
+  var plain = PLAIN_TIERS.length - 1;
+  if (rt.mx && !(rt.mx.n > MAX_LONG_FLIGHT) && (upgrade || rt.t > PLAIN_TIERS[plain])) { return LONG_TIER; }
+  if (rt.d && !(rt.t > 0)) { return LONG_TIER; }
+  if (upgrade) { return plain; }
+  return tierOf(PLAIN_TIERS, rt.t, DEFAULT_TIER);
 }
 
 // bstr turns bytes (a Buffer) into a string of one character per byte.
@@ -408,6 +431,271 @@ function findRoute(h, key, https) {
   }
 }
 
+// ---- Round 15f-2: password, rate, requests in flight, cookie flags, cache rule.
+// Everything below is the njs copy of internal/adapter/pathrule (BasicCredentials,
+// ClientKeys, Window, CookieFlags, CacheControlPrivate); the shared vectors are
+// run through these functions by a test. A failure never opens: see decide, inc,
+// hdr. No error text is ever logged: a fixed marker is.
+//
+// routes record fields: "a" auth id, "q" {i,n,s} rate, "mx" {i,n} in flight,
+//   "ck" {s,h,ss} cookie flags, "rq" {s:[[slot,value]],r:[slot]} request headers
+// hosts record: "hba" strip a Basic Authorization on every route of the host
+// auth zone, by id: {"r":realm,"k":key hex,"u":[[name,hash],..]}
+
+var crypto = require('crypto');
+
+var AUTH_FAILURES = 10, AUTH_FAILURES_48 = 100, AUTH_WINDOW = 60;
+var B64 = /^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/;
+var USER = /^[A-Za-z0-9._-]{1,32}$/;
+var AUTHORIZATION_SLOT = 10;   // pathrule.RequestHeaderNames: the slot of Authorization
+
+// fail writes the fixed marker of a failed step (never the exception's text:
+// it could hold a credential) and the adapter counts it.
+function fail(step) { ngx.log(ngx.ERR, 'podos-js-fail ' + step); }
+
+// The failure hooks exist in a test build only (go build -tags podostest): the
+// test build replaces the marker comments "H def", "H throw" and "H lose" (in
+// the form of a block comment, as below) by the code of a hook; this text, the
+// one a product build embeds and runs, has no hook in it. A hook is a key in
+// the hosts dictionary that makes a step throw, to prove that every failure
+// closes and none of its text is logged.
+/*H def*/
+
+function isBlank(c) { return c === 32 || c === 9; }
+
+// authScheme: the scheme token of an Authorization value and the index after it.
+function authScheme(h) {
+  var i = 0, n = h.length;
+  while (i < n && isBlank(h.charCodeAt(i))) { i++; }
+  var j = i;
+  while (j < n && !isBlank(h.charCodeAt(j))) { j++; }
+  return { s: h.slice(i, j), end: j };
+}
+
+function isBasic(h) { return authScheme(h).s.toLowerCase() === 'basic'; }
+
+// anyBasic: some element of the (comma-joined) Authorization value is of scheme
+// Basic, wherever in the list ("Bearer t, Basic c" has one). The value is then
+// removed whole toward the application.
+function anyBasic(lines) {
+  for (var i = 0; i < lines.length; i++) {
+    var els = splitDirectives(lines[i]);
+    for (var j = 0; j < els.length; j++) { if (isBasic(els[j])) { return true; } }
+  }
+  return false;
+}
+
+// basicCredentials: {kind:'none'|'bad'|'ok', user, dec (the bytes "user:password")}
+// by the strict pattern of pathrule.BasicCredentials.
+function basicCredentials(h) {
+  var sc = authScheme(h);
+  if (sc.s.toLowerCase() !== 'basic') { return { kind: 'none' }; }
+  var n = h.length, i = sc.end, j;
+  while (i < n && isBlank(h.charCodeAt(i))) { i++; }
+  if (i === sc.end) { return { kind: 'bad' }; }
+  j = i;
+  while (j < n && !isBlank(h.charCodeAt(j))) { j++; }
+  for (var k = j; k < n; k++) { if (!isBlank(h.charCodeAt(k))) { return { kind: 'bad' }; } }
+  var tok = h.slice(i, j);
+  if (tok.length === 0 || tok.length > 684 || tok.length % 4 !== 0 || !B64.test(tok)) { return { kind: 'bad' }; }
+  var dec = Buffer.from(tok, 'base64');
+  if (dec.length > 512) { return { kind: 'bad' }; }
+  var c = -1;
+  for (var m = 0; m < dec.length && m <= 32; m++) { if (dec[m] === 58) { c = m; break; } }
+  if (c < 1) { return { kind: 'bad' }; }
+  var u = '';
+  for (var q = 0; q < c; q++) { u += String.fromCharCode(dec[q]); }
+  if (!USER.test(u)) { return { kind: 'bad' }; }
+  return { kind: 'ok', user: u, dec: dec };
+}
+
+// ctEq: 1 when a and b are equal, 0 otherwise; the loop runs n times, a fixed
+// number (the longest a name or a hash can be), whatever the lengths and the
+// bytes are: a loop over the longer of the two would take longer for an
+// unknown user whose name is longer than the stored one (measured: a gap of
+// about 2.5 microseconds, the cost of the loop's extra turns in njs).
+function ctEq(a, b, n) {
+  var d = a.length ^ b.length;
+  for (var i = 0; i < n; i++) { d |= (a.charCodeAt(i) | 0) ^ (b.charCodeAt(i) | 0); }
+  return d === 0 ? 1 : 0;
+}
+
+var NAME_LEN = 32, HASH_LEN = 64;   // pathrule: the longest name and the hash of a record
+
+// verifyBasic: the same work for a right password, a wrong one and an unknown
+// user: one HMAC over the decoded bytes, then every user's name and hash are
+// compared in full, with loops of fixed length.
+function verifyBasic(rec, cr) {
+  var got = crypto.createHmac('sha256', Buffer.from(rec.k, 'hex')).update(cr.dec).digest('hex');
+  var ok = 0, us = rec.u || [];
+  for (var i = 0; i < us.length; i++) {
+    ok |= ctEq(us[i][0], cr.user, NAME_LEN) & ctEq(us[i][1], got, HASH_LEN);
+  }
+  return ok === 1;
+}
+
+function hex2(b) { return (b < 16 ? '0' : '') + b.toString(16); }
+
+// clientKeys: pathrule.ClientKeys over the bytes of parseAddr (4 or 16): an
+// IPv4 address (a v4-mapped one too) is 8 hex digits and no /48; an IPv6 one
+// its /64 as 16 hex digits and its /48 as 12.
+function clientKeys(ip, text) {
+  if (!ip) { return { k64: 'x' + String(text).slice(0, 64), k48: '' }; }
+  var s = '', i;
+  if (ip.length === 4) {
+    for (i = 0; i < 4; i++) { s += hex2(ip[i]); }
+    return { k64: s, k48: '' };
+  }
+  for (i = 0; i < 8; i++) { s += hex2(ip[i]); }
+  return { k64: s, k48: s.slice(0, 12) };
+}
+
+function unixNow() { return Math.floor(Date.now() / 1000); }
+
+// windowOf: pathrule.Window
+function windowOf(unix, per) {
+  var rem = unix % per;
+  return { n: (unix - rem) / per, retry: per - rem };
+}
+
+function splitDirectives(v) {
+  var out = [], start = 0, quoted = false;
+  for (var i = 0; i < v.length; i++) {
+    var c = v.charCodeAt(i);
+    if (c === 92) { if (quoted) { i++; } }
+    else if (c === 34) { quoted = !quoted; }
+    else if (c === 44 && !quoted) { out.push(v.slice(start, i)); start = i + 1; }
+  }
+  out.push(v.slice(start));
+  return out;
+}
+
+function trimBlanks(s) {
+  var i = 0, j = s.length;
+  while (i < j && isBlank(s.charCodeAt(i))) { i++; }
+  while (j > i && isBlank(s.charCodeAt(j - 1))) { j--; }
+  return s.slice(i, j);
+}
+
+// asciiLower: the letters A-Z only, and U+0130 as Go's unicode.ToLower reads it
+// ("i"): the three flag names are plain ASCII.
+function asciiLower(s) {
+  var o = '';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) { c += 32; } else if (c === 0x130) { c = 105; }
+    o += String.fromCharCode(c);
+  }
+  return o;
+}
+
+// cacheControlPrivate: pathrule.CacheControlPrivate
+function cacheControlPrivate(v, present) {
+  if (!present) { return 'private'; }
+  var keep = [], priv = false, ds = splitDirectives(v);
+  for (var i = 0; i < ds.length; i++) {
+    var d = trimBlanks(ds[i]);
+    if (d === '') { continue; }
+    var eq = d.indexOf('=');
+    var l = asciiLower(trimBlanks(eq < 0 ? d : d.slice(0, eq)));
+    if (l === 'public' || l === 's-maxage') { continue; }
+    if ((l === 'private' || l === 'no-store') && l === asciiLower(d)) { priv = true; }
+    keep.push(d);
+  }
+  if (!priv) { keep.push('private'); }
+  return keep.join(', ');
+}
+
+// cookieFlags: pathrule.CookieFlags; c is {s,h,ss}. Returns the new line, or
+// null for a line that cannot be read (it is removed alone).
+function cookieFlags(line, c) {
+  var i, b;
+  for (i = 0; i < line.length; i++) {
+    b = line.charCodeAt(i);
+    if (b === 0x7f || (b < 0x20 && b !== 9)) { return null; }
+  }
+  var parts = line.split(';');
+  if (parts[0].indexOf('=') < 0) { return null; }
+  var secure = false, httpOnly = false, sameSite = false;
+  for (i = 1; i < parts.length; i++) {
+    var eq = parts[i].indexOf('=');
+    var name = asciiLower(trimBlanks(eq < 0 ? parts[i] : parts[i].slice(0, eq)));
+    if (name === 'secure') { secure = true; }
+    else if (name === 'httponly') { httpOnly = true; }
+    else if (name === 'samesite') { sameSite = true; }
+  }
+  var out = line;
+  if (c.s && !secure) { out += '; Secure'; }
+  if (c.h && !httpOnly) { out += '; HttpOnly'; }
+  if (!sameSite) {
+    if (c.ss === 'lax') { out += '; SameSite=Lax'; }
+    else if (c.ss === 'strict') { out += '; SameSite=Strict'; }
+    else if (c.ss === 'none') { out += '; SameSite=None'; }
+  }
+  return out;
+}
+
+// livePids: the worker pids the adapter wrote (the master's children, read in
+// /proc), and this worker's own, which a new worker is before the adapter has
+// looked.
+function livePids() {
+  var s = ngx.shared.hosts.get(' pids'), out = [], own = String(process.pid);
+  if (s) { out = s.split(','); }
+  if (out.indexOf(own) < 0) { out.push(own); }
+  return out;
+}
+
+// authStep is the password (steps 8 of the order): '' to go on, or the answer
+// ('401', '429') with why, realm and retry set. An exception goes up to decide.
+function authStep(r, v, rt, lines, now, keys) {
+  /*H throw*/
+  var raw = ngx.shared.auth.get(rt.a);
+  if (!raw) { return '503'; }   // a record that is not written: closed, never a pass
+  var rec = JSON.parse(raw);
+  var F = ngx.shared.authfail;
+  var w = windowOf(now, AUTH_WINDOW);
+  var k64 = rt.a + '|' + keys.k64 + '|' + w.n;
+  var k48 = keys.k48 === '' ? '' : rt.a + '|' + keys.k48 + '|' + w.n;
+  v.realm = rec.r;
+  v.why = 'password';
+  // A locked client is refused before any hash is computed, whatever it sends.
+  if ((F.get(k64) || 0) >= AUTH_FAILURES || (k48 !== '' && (F.get(k48) || 0) >= AUTH_FAILURES_48)) {
+    v.retry = String(w.retry);
+    return '429';
+  }
+  var cr = lines.length === 0 ? { kind: 'none' } : basicCredentials(lines.join(', '));
+  if (cr.kind === 'none') { return '401'; }
+  if (cr.kind === 'ok' && verifyBasic(rec, cr)) { v.why = ''; return ''; }
+  v.why = 'password_wrong';   // a counted failure: the line says so (it is kept in access mode off)
+  F.incr(k64, 1, 0);
+  if (k48 !== '') { F.incr(k48, 1, 0); }
+  noteFull(F, 'authfail');
+  return '401';
+}
+
+// noteFull remembers that a counter zone, which evicts its oldest entries when
+// it has no room, has no free page left: the adapter reads and clears the mark
+// at its next status call (GET /full), so that zones_full names a zone that
+// was full at any time since the last call, not only at the moment of the
+// call. freeSpace is the count of free pages: cheap. Never throws.
+function noteFull(D, name) {
+  try {
+    if (D.freeSpace() < 1) { ngx.shared.hosts.set(' full:' + name, '1'); }
+  } catch (e) { /* a mark that cannot be written is not worth a failure */ }
+}
+
+// rateStep: the client's count in the window rises by one; over the limit: 429.
+function rateStep(v, q, now, keys) {
+  /*H throw*/
+  var per = q.s === 1 ? 1 : 60;
+  var w = windowOf(now, per);
+  var R = per === 1 ? ngx.shared.rate_s : ngx.shared.rate_m;
+  var n = R.incr(q.i + '|' + keys.k64 + '|' + w.n, 1, 0);
+  noteFull(R, 'rate');
+  if (n > q.n) { v.why = 'rate'; v.retry = String(w.retry); return '429'; }
+  return '';
+}
+
 // The names of the default security headers the maps of the configuration
 // fill; bit i of a route's "nd" is set when the rule named the i-th.
 var DEFAULTS = ['x-content-type-options', 'x-frame-options', 'referrer-policy', 'cross-origin-opener-policy', 'permissions-policy'];
@@ -415,9 +703,16 @@ var DEFAULTS = ['x-content-type-options', 'x-frame-options', 'referrer-policy', 
 function run(r, v) {
   var raw = r.rawHeadersIn;
   if (raw.length > 100) { return '431'; }
+  var auths = [];   // every Authorization line, as nginx's $http_ joins them
   for (var i = 0; i < raw.length; i++) {
-    if (raw[i][0].toLowerCase().indexOf('podos-') === 0) { return '400'; }
+    var hn = raw[i][0].toLowerCase();
+    if (hn.indexOf('podos-') === 0) { return '400'; }
+    if (hn === 'authorization') { auths.push(raw[i][1]); }
   }
+  // More than one Authorization line is ambiguous (which one does the
+  // application read? a Basic one hidden behind a Bearer one): 400 on every
+  // host, before any route, so that it is not counted for the lock.
+  if (auths.length > 1) { return '400'; }
   if (!ngx.shared.hosts.get(' gen')) { return '503'; }
   // an invalid path is a 400 on every host; the route is chosen on the cleaned one
   var ru = requestURI(r);
@@ -439,22 +734,45 @@ function run(r, v) {
   var key = cp.length > 1 && cp[cp.length - 1] === '/' ? cp.slice(0, -1) : cp;
   if (key === '/') { key = ''; }
   var f = findRoute(h, key, https);
-  if (!https && h.rec.r && !(f && (f.rt.po || f.rt.ap))) { return '308'; }
+  // Port 80: the host's redirect flag sends a request there to HTTPS unless the
+  // route is served on port 80 on purpose. A route with a password on a host
+  // with TLS never answers its 401 on port 80 (the challenge and the
+  // credentials would cross in the clear): 308 whatever the flag says.
+  if (!https && ((h.rec.r && !(f && (f.rt.po || f.rt.ap))) || (h.rec.t === 1 && f && f.rt.a))) { return '308'; }
+  if (f) { v.rid = f.rt.id; }   // before any answer of the route, so that its request line has an id
   // A guarded host also refuses a path deeper than any route can be (a route's
   // path has at most MAX_SEGMENTS segments): nothing legitimate asks for one,
   // and the answer there is closed rather than a walk. An unguarded host
   // routes it by the bounded walk, which gives the route the unbounded walk
-  // would.
+  // would. The 400 has the id of the route the cleaned path chose, so that it
+  // is counted and logged for it (reason bad_request); a request no route
+  // takes (f is null) stays unrouted.
   if (h.rec.g && (deeperThan(rp, MAX_SEGMENTS) || ambiguous(rp))) { return '400'; }
-  if (f) { v.rid = f.rt.id; }   // before any answer of the route, so that its request line has an id
   if (!f) { return '404'; }
   var rt = f.rt;
   if (rt.al || rt.dn) {
     if (!allowed(rt, parseAddr(r.remoteAddress))) { v.why = 'address'; return '403'; }
   }
+  // Round 15f-2, in the order of PROTOCOL 13.13: the password, then the rate.
+  // Only a request that passed the address check reaches them, and only one
+  // that passed the password is counted by the rate.
+  var keys = null, now = 0, ip = null;
+  if (rt.a || rt.q) {
+    ip = parseAddr(r.remoteAddress);
+    keys = clientKeys(ip, r.remoteAddress);
+    now = unixNow();
+  }
+  if (rt.a) {
+    var ar = authStep(r, v, rt, auths, now, keys);
+    if (ar !== '') { return ar; }
+  }
+  if (rt.q) {
+    var qr = rateStep(v, rt.q, now, keys);
+    if (qr !== '') { return qr; }
+  }
   var cl = r.headersIn['Content-Length'];
   if (cl !== undefined && rt.m > 0 && Number(cl) > rt.m) { return '413'; }
-  if (rt.rh || rt.nd) {
+  if (rt.rh || rt.nd || rt.ck || rt.a) {
     v.rk = f.k;
     for (var d = 0; d < DEFAULTS.length; d++) { if (rt.nd & (1 << d)) { v['nd' + d] = '1'; } }
   }
@@ -483,10 +801,22 @@ function run(r, v) {
   for (var j = 0; j < n && j < att; j++) { out.push(list[(start + j) % n]); }
   v.bks = out.join(',');
   v.dkey = rt.d || '';
+  // the origin and the limit of the requests in flight: inc takes the slot
+  if (rt.mx) { v.mxi = rt.mx.i; v.mxn = String(rt.mx.n); }
+  // request headers: one fixed proxy_set_header line per name of the closed list
+  // takes its value from $rq_<slot>; a pass name reads the visitor's own
+  if (rt.rq) {
+    /*H throw*/
+    var rs =rt.rq.s || [], rr = rt.rq.r || [], x;
+    for (x = 0; x < rs.length; x++) { v['rq_' + rs[x][0]] = rs[x][1]; }
+    for (x = 0; x < rr.length; x++) { v['rq_' + rr[x]] = ''; }
+  }
+  // the Authorization header never goes to the application on a password
+  // route, and a Basic one not on any route of a host that has a password
+  // (browsers send credentials to paths below the one that asked)
+  if (rt.a || (h.rec.hba && anyBasic(auths))) { v['rq_' + AUTHORIZATION_SLOT] = ''; }
   if (typeof rt.w === 'string') { v.up_uri = bytesOut(upstream(f.p, rt.w, cp, rq)); }
-  // An upgraded connection is idle by nature: the response's headers are
-  // already sent, so the route's response timeout would cut a quiet WebSocket.
-  var ti = r.headersIn['Upgrade'] ? TIME.length - 1 : tierOf(TIME, rt.t, TIME.length - 1);
+  var ti = timeTier(rt, !!r.headersIn['Upgrade']);
   v.tier = tierOf(BODY, rt.m, BODY.length) + '_' + ti;
   return 'proxy';
 }
@@ -496,7 +826,14 @@ function run(r, v) {
 function decide(r) {
   var v = r.variables;
   if (v.act) { return ''; }
-  v.act = run(r, v);
+  try {
+    v.act = run(r, v);
+  } catch (e) {
+    // A failure of the script closes: 503, never a pass, and the marker only.
+    fail('decide');
+    v.why = '';
+    v.act = '503';
+  }
   return '';
 }
 
@@ -529,13 +866,52 @@ function applyHeaders(r, rh, proxied) {
 // hdr is the header filter of the locations that proxy: the application's
 // answer, then the rule's changes, then the maps of the configuration fill the
 // default headers the rule did not name.
+//
+// Round 15f-2: then the cookie flags, then on a password route the cache rule.
+// The step catches its own exception (a filter that throws gives no answer at
+// all): every Set-Cookie of the answer is removed and a password route's answer
+// gets "no-store"; the marker is fixed.
 function hdr(r) {
   var k = r.variables.rk;
   if (!k) { return; }
-  var s = ngx.shared.routes.get(k);
-  if (!s) { return; }
-  var rt = JSON.parse(s);
-  if (rt.rh) { applyHeaders(r, rt.rh, true); }
+  var pw = false, ck = true;   // unknown until the record is read: closed
+  try {
+    var s = ngx.shared.routes.get(k);
+    if (!s) { return; }
+    var rt = JSON.parse(s);
+    pw = !!rt.a;
+    ck = !!rt.ck;
+    if (pw || ck) { /*H throw*/ }
+    if (rt.rh) { applyHeaders(r, rt.rh, true); }
+    if (rt.ck) { setCookies(r, rt.ck); }
+    if (pw) { cacheRule(r); }
+  } catch (e) {
+    fail('hdr');
+    try {
+      if (ck) { delete r.headersOut['Set-Cookie']; }
+      if (pw) { r.headersOut['Cache-Control'] = 'no-store'; }
+    } catch (e2) { fail('hdr'); }
+  }
+}
+
+function setCookies(r, flags) {
+  var cur = r.headersOut['Set-Cookie'];
+  if (cur === undefined) { return; }
+  var lines = Array.isArray(cur) ? cur : [cur], out = [], removed = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var o = cookieFlags(String(lines[i]), flags);
+    if (o === null) { removed++; } else { out.push(o); }
+  }
+  if (out.length > 0) { r.headersOut['Set-Cookie'] = out; } else { delete r.headersOut['Set-Cookie']; }
+  if (removed > 0) { ngx.log(ngx.WARN, 'podos-cookie-removed ' + removed); }
+}
+
+function cacheRule(r) {
+  var raw = r.rawHeadersOut, vals = [];
+  for (var i = 0; i < raw.length; i++) {
+    if (raw[i][0].toLowerCase() === 'cache-control') { vals.push(raw[i][1]); }
+  }
+  r.headersOut['Cache-Control'] = cacheControlPrivate(vals.join(', '), vals.length > 0);
 }
 
 // answer is the route's own status or redirect: it answers only when decide
@@ -564,23 +940,60 @@ function answer(r) {
     r.finish();
     return;
   }
-  r.return(st, st + ' ' + (PHRASES[st] || 'Error') + '\n');
+  r.return(st, st + ' ' + (PHRASES[st] || 'Error'));   // no newline: the same fixed text as 401, 429 and busy
 }
 
+// The counts of requests in flight are kept per worker: the key is the id, a
+// bar and the pid of the worker that took the slot. A worker that dies cannot
+// give its slots back, so the adapter (on its 2 s tick) writes the live pids
+// (hosts ' pids') and deletes the keys of every other pid (reap): a stuck count
+// closes a route for at most that long and never opens it. The sum over the
+// live pids is the count of an origin.
+//
+// inflight: per route, the gauge the adapter reports. busy: per origin of
+// max_requests, the limit. Both delete a key that reaches 0.
 function inc(r) {
   var v = r.variables;
-  if (v.rid && !v.infl) {
-    // 0 -> 1: tell the adapter (it reads nginx's stderr) so that it looks at the counters; it does not poll at rest
-    if (ngx.shared.inflight.incr(v.rid, 1, 0) === 1) { ngx.log(ngx.WARN, 'podos-busy'); }
-    v.infl = '1';
+  try {
+    var pid = String(process.pid);
+    if (v.mxi && !v.mxk) {
+      /*H throw*/
+      /*H lose*/
+      var B = ngx.shared.busy, ps = livePids(), sum = 0;
+      for (var i = 0; i < ps.length; i++) { sum += B.get(v.mxi + '|' + ps[i]) || 0; }
+      if (!(sum < Number(v.mxn))) { v.why = 'busy'; v.act = 'busy'; return ''; }   // also when the limit is not a number
+      B.incr(v.mxi + '|' + pid, 1, 0);
+      v.mxk = v.mxi + '|' + pid;
+    }
+    if (v.rid && !v.infl) {
+      // 0 -> 1: tell the adapter (it reads nginx's stderr) so that it looks at the counters; it does not poll at rest
+      var ik = v.rid + '|' + pid;
+      if (ngx.shared.inflight.incr(ik, 1, 0) === 1) { ngx.log(ngx.WARN, 'podos-busy'); }
+      v.infl = ik;
+    }
+  } catch (e) {
+    // the count cannot be taken or tracked (the zone is full, an exception): the
+    // answer is the closed one, and the slot taken so far is given back by dec
+    fail('inc');
+    if (v.mxi) {
+      v.why = 'busy'; v.act = 'busy';
+      try { ngx.shared.hosts.set(' full:busy', '1'); } catch (e2) { /* as noteFull */ }
+    }
   }
   return '';
 }
+
+function release(Z, k) {
+  if (Z.has(k) && Z.incr(k, -1, 0) <= 0) { Z.delete(k); }
+}
+
 function dec(r) {
   var v = r.variables;
-  if (v.infl) {
-    v.infl = '';
-    if (ngx.shared.inflight.has(v.rid)) { ngx.shared.inflight.incr(v.rid, -1, 0); }
+  try {
+    if (v.mxk) { var k = v.mxk; v.mxk = ''; release(ngx.shared.busy, k); }
+    if (v.infl) { var ik = v.infl; v.infl = ''; release(ngx.shared.inflight, ik); }
+  } catch (e) {
+    fail('dec');
   }
   return '';
 }
@@ -593,7 +1006,9 @@ function certPart(r, ext) {
 function cert(r) { return certPart(r, '.crt'); }
 function key(r) { return certPart(r, '.key'); }
 
-var ZONES = { routes: 1, hosts: 1, certs: 1 };
+var ZONES = { routes: 1, hosts: 1, certs: 1, auth: 1 };   // hosts also holds the test build's hooks
+// the zones GET /zones reports (sizes only: never a key or a value)
+var REPORTED = ['routes', 'hosts', 'certs', 'auth', 'authfail', 'rate_s', 'rate_m', 'busy', 'inflight'];
 
 // POST /set {"z":zone,"set":{k:v},"del":[k]} on the control socket
 function ctl(r) {
@@ -604,40 +1019,89 @@ function ctl(r) {
     var s = b.set || {};
     for (var k in s) { Z.set(k, String(s[k])); }
     var d = b.del || [];
+    var gone = {}, any = false;
     for (var i = 0; i < d.length; i++) {
       if (b.z === 'routes') {
         var old = Z.get(d[i]);
-        if (old) { try { ngx.shared.inflight.delete(JSON.parse(old).id); } catch (e) {} }
+        if (old) { try { gone[JSON.parse(old).id] = 1; any = true; } catch (e) {} }
         ngx.shared.cnt.delete(d[i]);
       }
       Z.delete(d[i]);
     }
+    if (any) {
+      // a removed route's gauge goes with it (a request still in flight does not bring it back: dec only lowers a key that exists)
+      var I = ngx.shared.inflight, ks = I.keys(100000);
+      for (var j = 0; j < ks.length; j++) { if (gone[ks[j].slice(0, ks[j].lastIndexOf('|'))]) { I.delete(ks[j]); } }
+    }
     r.return(200, 'ok\n');
   } catch (e) {
-    r.return(507, String(e) + '\n');
+    // the text of an exception is not returned: the adapter puts it in its error
+    r.return(507, 'zone full or script error\n');
+  }
+}
+
+// POST /reap {"pids":[n,..]} on the control socket: the live worker pids. They
+// are written (inc sums over them), and the busy and inflight keys of every
+// other pid are deleted. Answers the number of keys deleted.
+function reap(r) {
+  try {
+    var b = JSON.parse(r.requestText), live = {}, i, n = 0;
+    for (i = 0; i < b.pids.length; i++) { live[String(b.pids[i])] = 1; }
+    ngx.shared.hosts.set(' pids', Object.keys(live).join(','));
+    var zs = [ngx.shared.busy, ngx.shared.inflight];
+    for (var z = 0; z < zs.length; z++) {
+      var ks = zs[z].keys(100000);
+      for (i = 0; i < ks.length; i++) {
+        if (!live[ks[i].slice(ks[i].lastIndexOf('|') + 1)]) { zs[z].delete(ks[i]); n++; }
+      }
+    }
+    r.return(200, String(n));
+  } catch (e) {
+    r.return(507, 'script error\n');
   }
 }
 
 // GET /zones on the control socket: the use of each dictionary (items, bytes
-// of capacity and of free space), for the tests that size the zones.
+// of capacity and of free space), for the tests that size the zones and for
+// the status.
 function zones(r) {
   var o = {};
-  for (var z in ZONES) {
-    var D = ngx.shared[z];
-    o[z] = { items: D.size(), capacity: D.capacity, free: D.freeSpace() };
+  for (var i = 0; i < REPORTED.length; i++) {
+    var D = ngx.shared[REPORTED[i]];
+    o[REPORTED[i]] = { items: D.size(), capacity: D.capacity, free: D.freeSpace() };
   }
   r.return(200, JSON.stringify(o));
 }
 
+// GET /full on the control socket: the names of the counter zones that were
+// full since the last call (see noteFull), as a comma-separated list; the
+// marks are cleared by the read.
+function full(r) {
+  var out = [], H = ngx.shared.hosts, names = ['authfail', 'rate', 'busy'];
+  try {
+    for (var i = 0; i < names.length; i++) {
+      var k = ' full:' + names[i];
+      if (H.get(k) !== undefined) { out.push(names[i]); H.delete(k); }
+    }
+    r.return(200, out.join(','));
+  } catch (e) {
+    r.return(507, 'script error\n');
+  }
+}
+
+// GET /inflight: the requests in flight of each route, summed over the workers.
 function inflight(r) {
   var z = ngx.shared.inflight, o = {}, ks = z.keys(100000);
-  for (var i = 0; i < ks.length; i++) { o[ks[i]] = z.get(ks[i]); }
+  for (var i = 0; i < ks.length; i++) {
+    var id = ks[i].slice(0, ks[i].lastIndexOf('|'));
+    o[id] = (o[id] || 0) + (z.get(ks[i]) || 0);
+  }
   r.return(200, JSON.stringify(o));
 }
 
 export default {
-  decide, p0, p1, p2, p3, p4, inc, dec, cert, key, ctl, inflight, zones, hdr, answer,
+  decide, p0, p1, p2, p3, p4, inc, dec, cert, key, ctl, reap, inflight, zones, full, hdr, answer,
   // pure functions, for the tests of the vectors
   bstr, cleanPath, ambiguous, encodePath, upstream, location, hostKey, parseAddr, inRange, allowed,
-  cutSegments, deeperThan, bytesOut
+  cutSegments, deeperThan, bytesOut, timeTier, anyBasic, basicCredentials, verifyBasic, clientKeys, windowOf, cookieFlags, cacheControlPrivate
 };

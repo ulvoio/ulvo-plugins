@@ -262,7 +262,13 @@ func (m *Meter) Observe(p Prefix) (send bool) {
 	rs.dirty = true
 	switch rs.access {
 	case sdk.AccessOff:
-		return false
+		// The core counts password failures for its guessing alarm and keeps the
+		// line only when the mode would; the line of a counted failure (reason
+		// password_wrong) gets through here, the same bucket limits it. The 401
+		// without credentials does not: an outsider could hold the alarm up.
+		if p.Reason != sdk.ReasonPasswordWrong {
+			return false
+		}
 	case sdk.AccessErrors:
 		if p.Status < 400 && p.Reason == "" {
 			return false

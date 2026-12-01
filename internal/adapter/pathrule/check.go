@@ -119,8 +119,9 @@ func (r Rule) Check() []Problem {
 		}
 	}
 	if r.Timeout != 0 && !slices.Contains(Timeouts, r.Timeout) {
-		add("timeout", "must be 5, 15, 60 or 300 seconds")
+		add("timeout", "must be 5, 15, 60, 300 or 3600 seconds")
 	}
+	ps = append(ps, r.checkRound15f2()...)
 	return ps
 }
 
@@ -174,6 +175,7 @@ func CheckFields(f Fields) []Problem {
 	if !f.AllowSet && len(f.Allow) > 0 {
 		add("allow", "has ranges but allow_set is false")
 	}
+	ps = append(ps, checkFields2(f)...)
 	return ps
 }
 

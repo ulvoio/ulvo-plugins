@@ -35,6 +35,10 @@ type ProxyTarget struct {
 	// reason (shown in the test output). Every entry is a finding to be
 	// listed in the round's report, not a way to hide a failure.
 	Skip map[string]string
+	// Control returns the test-build interface of the plugin Start started
+	// with that dir (round 15f-2: see ProxyTestControl). A nil Control, or one
+	// that returns nil, fails the cases that need it, unless Skip names them.
+	Control func(dir string) ProxyTestControl
 }
 
 // pcase is one named case of a suite.
@@ -86,6 +90,7 @@ type pfx struct {
 	limits sdk.ProxyLimits
 	served bool
 	skip   map[string]string // ProxyTarget.Skip: also names sub-cases
+	ctlFn  func(dir string) ProxyTestControl
 }
 
 // defaultStrip is the list of request header names the core sends in
@@ -117,7 +122,7 @@ func newPfx(t *testing.T, tg ProxyTarget) *pfx {
 			stop()
 		}
 	})
-	f := &pfx{t: t, core: core, limits: defaultLimits(), skip: tg.Skip}
+	f := &pfx{t: t, core: core, limits: defaultLimits(), skip: tg.Skip, ctlFn: tg.Control}
 	f.daemon = newBackend(t, "daemon", nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

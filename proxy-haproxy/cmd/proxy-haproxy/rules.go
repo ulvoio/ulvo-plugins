@@ -29,8 +29,11 @@ import (
 //	addr  ALLOWSET;ALLOW;DENY ranges "HEXADDR/BITS" joined by ","; the address is 8 (IPv4) or 32 (IPv6) hex digits
 
 // features is what the hello declares; podos-plugin.toml's [proxy] features
-// lists the same names (a test compares them).
-var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard}
+// lists the same names (a test compares them). Round 15f-2: the trials H5 to H8
+// (docs/design/stage-15-trial/trial15f2-hap.md) all passed, so all six are
+// declared.
+var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard,
+	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout}
 
 // pct percent-encodes every byte but letters and digits.
 func pct(s string) string {
@@ -62,6 +65,12 @@ type rules struct {
 	Ans   string
 	Hdr   string
 	Addr  string
+	// Round 15f-2 (limits.go)
+	Auth string // the auth id: map ra
+	Rate string // map rate
+	Busy string // map busy
+	RQ   string // map rq
+	CK   string // map ck
 }
 
 // maxRecordBytes is the longest map line the adapter writes. A runtime
@@ -121,7 +130,10 @@ func buildRules(rt sdk.ProxyRoute, p string, l sdk.ProxyLimits) (rules, string, 
 			out.Addr = rec
 		}
 	}
-	for _, rec := range []string{out.RW, out.Ans, out.Hdr, out.Addr} {
+	if field, err := buildLimits(rt, &out); err != nil {
+		return out, field, err
+	}
+	for _, rec := range []string{out.RW, out.Ans, out.Hdr, out.Addr, out.RQ, out.CK, out.Rate, out.Busy} {
 		if len(rec) > maxRecordBytes(l) {
 			return out, "rule", fmt.Errorf("the rule is %d bytes encoded; this proxy holds at most %d (header_bytes)", len(rec), maxRecordBytes(l))
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -42,6 +43,25 @@ var out = ops.map(function (o) {
     var ip = r.parseAddr(o.peer);
     var rt = { al: o.al, dn: o.dn };
     return r.allowed(rt, ip);
+  }
+  case "basic": { var c = r.basicCredentials(unh(o.raw)); return { kind: c.kind, user: c.user || "" }; }
+  case "verify": {
+    var c = r.basicCredentials(unh(o.raw));
+    return c.kind === "ok" && r.verifyBasic({ k: o.key, u: [[o.user, o.hash]] }, c);
+  }
+  case "ckey": { var ip = r.parseAddr(o.peer); return r.clientKeys(ip, o.peer); }
+  case "win": return r.windowOf(o.unix, o.per);
+  case "cookie": { var l = r.cookieFlags(unh(o.raw), { s: o.s, h: o.h, ss: o.ss }); return l === null ? null : hx(l); }
+  case "cache": return hx(r.cacheControlPrivate(unh(o.raw), o.present));
+  case "tier": return r.timeTier({ t: o.t, mx: o.mx, d: o.d }, o.up);
+  case "anybasic": return r.anyBasic([unh(o.raw)]);
+  case "hashcalls": {
+    var cr = require("crypto"), n = 0, orig = cr.createHmac;
+    cr.createHmac = function () { n++; return orig.apply(cr, arguments); };
+    var c = r.basicCredentials(unh(o.raw));
+    var ok = c.kind === "ok" ? r.verifyBasic({ k: o.key, u: [[o.user, o.hash]] }, c) : null;
+    cr.createHmac = orig;
+    return { calls: n, kind: c.kind, ok: ok };
   }
   }
   return "bad op";
@@ -405,5 +425,132 @@ func TestNJSAddressChecksEqualPathrule(t *testing.T) {
 				t.Errorf("peer %s allow %v deny %v: njs %s, want %v", x.peer, x.allow, x.dn, out[i], want)
 			}
 		}
+	}
+}
+
+// Round 15f-2: the functions of the password, the lock, the rate, the cookie
+// flags and the cache rule are held to the shared vectors.
+func TestNJSAuthAndLimitFunctionsEqualPathrule(t *testing.T) {
+	v := loadVectors(t)
+	var ops []njsOp
+	for _, b := range v.Basic {
+		ops = append(ops, njsOp{"op": "basic", "raw": hx(b.Header)})
+	}
+	for _, h := range v.AuthHash {
+		hdr := "Basic " + base64.StdEncoding.EncodeToString([]byte(h.User+":"+h.Password))
+		ops = append(ops, njsOp{"op": "verify", "raw": hx(hdr), "key": h.Key, "user": h.User, "hash": h.Hash},
+			njsOp{"op": "verify", "raw": hx(hdr), "key": h.Key, "user": h.User, "hash": strings.Repeat("0", 64)})
+	}
+	for _, c := range v.ClientKey {
+		ops = append(ops, njsOp{"op": "ckey", "peer": c.Peer})
+	}
+	for _, w := range v.Window {
+		ops = append(ops, njsOp{"op": "win", "unix": w.Unix, "per": w.Per})
+	}
+	for _, c := range v.Cookie {
+		ops = append(ops, njsOp{"op": "cookie", "raw": hx(c.Line), "s": c.Flags.Secure, "h": c.Flags.HTTPOnly, "ss": c.Flags.SameSite})
+	}
+	for _, c := range v.Cache {
+		ops = append(ops, njsOp{"op": "cache", "raw": hx(c.In), "present": c.Present})
+	}
+	out := runNJS(t, ops)
+	i := 0
+	next := func() string { s := string(out[i]); i++; return s }
+	for _, b := range v.Basic {
+		var got struct{ Kind, User string }
+		if err := json.Unmarshal([]byte(next()), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Kind != b.Kind || (b.Kind == "ok" && got.User != b.User) {
+			t.Errorf("basic %q: njs %v, want %s %q", b.Header, got, b.Kind, b.User)
+		}
+	}
+	for _, h := range v.AuthHash {
+		if s := next(); s != "true" {
+			t.Errorf("verify %s: njs says %s for the right password", h.User, s)
+		}
+		if s := next(); s != "false" {
+			t.Errorf("verify %s: njs says %s for a wrong hash", h.User, s)
+		}
+	}
+	for _, c := range v.ClientKey {
+		var got struct{ K64, K48 string }
+		if err := json.Unmarshal([]byte(next()), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.K64 != c.K64 || got.K48 != c.K48 {
+			t.Errorf("client key %s: njs %v, want %s %s", c.Peer, got, c.K64, c.K48)
+		}
+	}
+	for _, w := range v.Window {
+		var got struct {
+			N     int64
+			Retry int
+		}
+		if err := json.Unmarshal([]byte(next()), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.N != w.N || got.Retry != w.RetryAfter {
+			t.Errorf("window %d/%d: njs %v, want %d %d", w.Unix, w.Per, got, w.N, w.RetryAfter)
+		}
+	}
+	for _, c := range v.Cookie {
+		want := `null`
+		if c.OK {
+			want = `"` + hx(c.Out) + `"`
+		}
+		if got := next(); got != want {
+			t.Errorf("cookie %q %+v: njs %s, want %s", c.Line, c.Flags, got, want)
+		}
+	}
+	for _, c := range v.Cache {
+		if got, want := next(), `"`+hx(c.Out)+`"`; got != want {
+			t.Errorf("cache %q (%v): njs %s, want %s", c.In, c.Present, got, want)
+		}
+	}
+	t.Logf("%d basic, %d hash, %d client key, %d window, %d cookie, %d cache vectors", len(v.Basic), len(v.AuthHash), len(v.ClientKey), len(v.Window), len(v.Cookie), len(v.Cache))
+}
+
+// The configuration has no core dump (the worker's memory holds keys, hashes
+// and Authorization headers) and no environment line for a hook.
+func TestConfigHasNoCoreAndNoHooksInProduction(t *testing.T) {
+	cp, err := confFor("/run/x", "/m.so", []listenSpec{{Addr: netip.MustParseAddrPort("127.0.0.1:80")}, {Addr: netip.MustParseAddrPort("127.0.0.1:443"), TLS: true}}, testTable(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := cp.text()
+	if !strings.Contains(text, "worker_rlimit_core 0;") {
+		t.Error("worker_rlimit_core 0 is missing")
+	}
+	if strings.Contains(text, "PODOS_TEST_BUILD") || strings.Contains(text, "env ") {
+		t.Error("the configuration has an env line")
+	}
+}
+
+// The text of route.js that is embedded (the source) has no hook in any build,
+// and the one that runs has none in a product build: the hooks come from the
+// marker comments, in a build with the tag podostest only.
+func TestProductRouteJSHasNoHook(t *testing.T) {
+	for _, bad := range []string{"hook(", "PODOS_TEST_BUILD", "TESTBUILD", "process.env"} {
+		if bytes.Contains(routeSrc, []byte(bad)) {
+			t.Errorf("the embedded route.js contains %q", bad)
+		}
+	}
+	for _, m := range []string{"/*H def*/", "/*H throw*/", "/*H lose*/"} {
+		if !bytes.Contains(routeSrc, []byte(m)) {
+			t.Errorf("the embedded route.js has no marker %s", m)
+		}
+	}
+	if hooksBuilt {
+		if !bytes.Contains(routeJS, []byte("hook(' throw');")) || bytes.Contains(routeJS, []byte("/*H ")) {
+			t.Error("the test build's route.js lacks its hooks or still has a marker")
+		}
+		return
+	}
+	if !bytes.Equal(routeJS, routeSrc) {
+		t.Error("a product build runs another text than the embedded route.js")
+	}
+	if bytes.Contains(routeJS, []byte("throw new Error(ngx.shared.hosts")) {
+		t.Error("the product route.js has the code of a hook")
 	}
 }

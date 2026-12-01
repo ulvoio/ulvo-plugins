@@ -35,7 +35,24 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The conformance cases with an IPv6 peer (the /64 and /48 of the lock,
+      # the rate) bind a source address of 2001:db8::/32 on the loopback. That
+      # needs the local route and, on kernel 6.8, ip_nonlocal_bind (without it
+      # bind fails with "cannot assign requested address" and the cases skip).
+      # The tests have no root of their own on the runner.
+      - name: IPv6 source addresses for the peer cases
+        run: |
+          sudo ip -6 route replace local 2001:db8::/32 dev lo
+          sudo sysctl -w net.ipv6.ip_nonlocal_bind=1
+
       # gofmt -l, go vet ./..., go test -race ./...
+      #
+      # Which adapter is tested here: the reference proxy of sdk/sdktest runs
+      # all the cases (it has its own fault hooks). The cases of proxy-nginx
+      # and proxy-haproxy need the real proxy, which this runner has not, and
+      # skip. The adapters, built WITHOUT -tags podostest, are tested by
+      # proxy-image.yml inside the images; the fault cases run there once
+      # against an adapter built with the tag (tools/test-image.sh).
       - name: make check
         run: make check
 

@@ -194,6 +194,14 @@ func closedReason(v []byte) string {
 		return sdk.ReasonRule
 	case sdk.ReasonAddress:
 		return sdk.ReasonAddress
+	case sdk.ReasonPassword:
+		return sdk.ReasonPassword
+	case sdk.ReasonPasswordWrong:
+		return sdk.ReasonPasswordWrong
+	case sdk.ReasonRate:
+		return sdk.ReasonRate
+	case sdk.ReasonBusy:
+		return sdk.ReasonBusy
 	}
 	return ""
 }

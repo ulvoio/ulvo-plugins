@@ -768,7 +768,7 @@ One line for every request that matched a route, sent to
 | `client` | the visitor's address, without port |
 | `backend` | the `addr` that served it |
 | `request_id` | the `X-Request-Id` sent to the backend (the proxy's own, never the visitor's) |
-| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved), `rule`, `address`. A proxy sets a reason only when it can tell it for certain; the core drops any other value. `bad_request` is promised only for a 400 the plugin's own rules make (the guarded host, an invalid path); a 400 of the proxy's own parser may carry it or none |
+| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved), `rule`, `address`. A proxy sets a reason only when it can tell it for certain; the core drops any other value. `bad_request` is promised only for the 400 of a guarded host (a line with the route's `id`, 13.12); other 400s (an invalid path, a bad `Upgrade`, more than one `Authorization` line, the proxy's own parser) have no line, or may carry it |
 | `user_agent` | optional: the `User-Agent` header, cut at 256 bytes (the only header besides `Referer` that is ever sent) |
 | `referer` | optional: the `Referer` header as `scheme://host` only (scheme `http` or `https`, no path, no query); an origin over 128 bytes, or one with user information, gives none |
 | `upstream_ms` | optional: the backend's time to answer, in milliseconds |
@@ -897,12 +897,15 @@ same path. The upstream URI and a `Location` are written with one encoding
    backend is reached and no tunnel is opened (HTTP/1.1 and HTTP/2 alike): a
    tunnel would carry requests that no rule, no `podos-` refusal and no
    `X-Forwarded-*` strip ever sees.
-2. The redirect to HTTPS, the ACME path and the body limit (13.7, 13.9).
+2. The redirect to HTTPS and the ACME path (13.7, 13.9). The body limit is
+   not here: it comes after the address check, the password and the rate
+   (13.13, step 4).
 3. A request line or a header with a `podos-` name, a bad `Upgrade` (only one
    header line whose whole value is `websocket` passes; `websocket, h2c`, a
    second line or any other protocol is 400), a path that cannot be cleaned
    or is too long to convert (the decoded path over a third of the buffer is
-   400): all 400, no route yet.
+   400): all 400, no route yet. More than one `Authorization` line is also
+   400, on every host (13.13).
 4. Guard (400) on a guarded host, then the route.
 5. The address check (403, reason `address`), then the route's own answer
    (reason `rule`), then rewrite and the backend.
@@ -919,11 +922,20 @@ downgrade), except the names the rule itself set, added or removed; the
 proxy's refusals (400, 403, 413, 503) stay as they are.
 
 A route's own answer (`status` or `redirect`) is a request of that route: it
-is counted and logged with the route's `id` and reason `rule`. The guarded
-host's 400 and an invalid path are answered before any route is known: they
-have no route `id` and no request line, are counted as requests no route took
-(`unrouted`), and carry reason `bad_request` where a line exists at all. The
+is counted and logged with the route's `id` and reason `rule`. The 400 of a
+guarded host is a request of the route the cleaned path chose: it is counted
+for that route and logged with the route's `id` and reason `bad_request`
+(`//admin` is a 400 of the route of `/admin`; `/admin;x`, whose segment
+`admin;x` no `/admin` rule covers, one of the route that does). An invalid
+path (it cannot be cleaned), a bad `Upgrade`, a `podos-` header and more than
+one `Authorization` line are answered before any route is known: they have no
+route `id` and no request line, and are counted as requests no route took
+(`unrouted`). The `bad_request` reason is promised for the guarded host's
+400 only; a 400 that the proxy's own parser makes may carry it or none. The
 redirect to HTTPS of a host is no rule and no route's request either.
+
+The 403 of an address rule has the body `403 Forbidden`, no newline, as the
+401 and the 429 of 13.13 have theirs.
 
 **A change of the table never opens a path.** A plugin that applies a table
 without a reload commits what it holds in more than one piece (HAProxy: one
@@ -965,6 +977,171 @@ present (0 is a value). `reason` is at most 200 bytes. The core compares
 **Request lines.** Two new values of `reason` join the closed list: `rule`
 (the route's own status or redirect answered) and `address` (the peer's
 address is not allowed).
+
+### 13.13 Round 15f-2: passwords, limits, cookie flags and request headers
+
+The protocol version stays `0.3`. Every new field is optional, is omitted
+when empty (a table that uses none of them has the bytes it had before), and
+is sent only to a plugin that named its feature.
+
+**Features.** Six names join the closed set of 13.12: `password`, `rate`,
+`max_requests`, `cookies`, `request_headers` and `long_timeout`. A plugin
+that does not declare one gets no field of it: the core sends the routes
+that need it closed (they answer 503). A plugin that still receives such a
+field closes the route itself and lists it in `refused`; it never serves the
+route without the field.
+
+**Fields.**
+
+| Field | Type | Feature | Meaning |
+|---|---|---|---|
+| `auth[]` (table) | list of records | `password` | the passwords the routes name; only the records some sent route names are sent; at most 32 per environment and 256 on the server |
+| `routes[].auth` | string | `password` | the id of a record of `auth[]`: the route asks for a password. The core sends `allow_plain_http` false on such a route |
+| `hosts[].strip_basic` | bool | `password` | some route of the host has a password: a `Basic` `Authorization` is removed toward the application on every route of the host, also when it follows another scheme in one comma-joined value (`Bearer t, Basic c`: the whole value goes); a value with no `Basic` element passes |
+| `routes[].rate` | `{id, requests, per_seconds}` | `rate` | `requests` 1 to 100,000 per `per_seconds` 1 or 60; `id` is the origin route's id (`r-` and 16 hex digits), so routes that inherit one rate share one count |
+| `routes[].max_requests` | `{id, requests}` | `max_requests` | requests in flight, 1 to 10,000; `id` as for `rate` |
+| `routes[].cookies` | `{secure, http_only, same_site}` | `cookies` | flags added to each `Set-Cookie` line of the answer when it lacks them; `same_site` is `lax`, `strict` or `none` (`none` needs `secure`); a flag the application wrote is kept |
+| `routes[].request_headers` | `{set, remove}` | `request_headers` | changes to the request toward the application, from a closed list of 15 names; `set` is a list of `[name, value]`, `remove` a list of names, both with canonical names and sorted; values are 1 to 1,024 bytes of 0x20 to 0x7E, static, never expanded |
+| `routes[].response_timeout_seconds` over 300 | int | `long_timeout` | 301 to 3600 whole seconds, allowed only with `max_requests` of 1 to 100; any other value over 300, and any over 3600, is refused. Every timeout over 300 is the long timeout: a proxy that has fewer tiers than seconds rounds it up to its long one, and never gives its long tier to a route without `max_requests`. A value of 1 to 300 is applied as sent (a proxy with tiers rounds it up to its next tier). 0 on a route to the daemon is the long timeout (the daemon times its own streams); 0 on a service route is the core's default, 60 seconds. An upgraded connection is idle for at most 300 seconds, whatever the route's timeout, and for up to 3600 seconds only on a route with `max_requests` of 1 to 100 (and on a route to the daemon with no timeout) |
+
+An auth record is `{"id", "realm", "key", "users": [{"name", "hash"}]}`. `id`
+is `a-` and 16 lower case hex digits. `realm` is 1 to 64 bytes of
+`[A-Za-z0-9 ._-]`. `key` is 64 lower case hex digits. `users` holds 0 to 16
+entries sorted by name (0: nobody gets in); a `name` is 1 to 32 bytes of
+`[A-Za-z0-9._-]`; a `hash` is 64 lower case hex digits:
+`hex(HMAC-SHA256(key, name ":" password))`. A plugin checks every record
+again; two records of one id refuse the whole table.
+
+**Secrets.** The `key` and the `hash` values are secrets, as are the user
+names and any `Authorization` value. The plugin keeps them in memory (or in
+its memory-backed directory with mode 0600) and never writes one into a log
+line, an error, a `refused` reason, a status or apply answer, or an access
+line. A script failure logs a fixed marker, never the text of the exception.
+The password itself never crosses the wire.
+
+**The password check.** The credential is an `Authorization` header of
+scheme `Basic` (any case of the scheme) whose value is base64 of at most 512
+decoded bytes, `user ":" password`; the user is the bytes before the first
+`:`. A wrong password and an unknown user take the same work: one keyed hash
+of the decoded bytes, then every user of the record is compared in full, with
+loops whose length does not depend on the name sent. On a route with a
+password the `Authorization` header is never sent to the application, also
+when the password is right.
+
+More than one `Authorization` line is 400 on every host, whether or not a
+route is found or has a password: which line the application would read is
+not for the proxy to guess. It is answered before any route is known, so it
+is not counted for the lock, is no failure and has no `password_wrong` line.
+
+A route with a password is never served in clear text on a host with TLS: a
+request on port 80 gets the 308 redirect to HTTPS, whatever the route's
+redirect flag says (the core sends `allow_plain_http` false on such a route,
+and the proxy does not let a flag turn it on), before any password is asked.
+
+**Keys of the counters.** A client key is the peer of the socket, never a
+header: an IPv4 address (a v4-mapped peer as its IPv4) is the /32; an IPv6
+address is the /64, and for the lock also the /48. The window is fixed and
+aligned to Unix time, `floor(now / per)`. The lock counts counted failures
+per auth record and client in a window of 60 seconds: 10 from one /32 or
+/64 lock that client, 100 from one IPv6 /48 lock the /48, until the window
+ends. A counter is written only by a counted failure: a request without
+credentials, a request of a client that is already locked and a request of
+any other client write none, and a client that is locked stays locked while
+thousands of other clients ask once without credentials. A rate counts per origin route (`rate.id`), client key and window.
+
+**Order of a request.** From the route lookup on (it follows the order in
+13.12 up to the address check):
+
+1. The address check: 403, reason `address`. It counts nothing below.
+2. The password. A locked client gets 429, reason `password`, before any hash
+   is computed and whatever it sends (a right password included). No
+   `Authorization` of scheme `Basic`: 401, reason `password`, not counted. A
+   value that does not decode, is over 512 bytes decoded, names an unknown
+   user or has a wrong password: 401, reason `password`, counted as a failure.
+   The line of a counted failure has reason `password_wrong`; the 401 without
+   `Basic` credentials and the lock's 429 keep `password`. A `password_wrong`
+   line is sent to the core in every access-log mode, `off` included, under
+   the route's usual line limit (the core counts it for the guessing alarm and
+   keeps it only when the mode would); no other line is sent in mode `off`.
+3. The rate: the client's count in the window rises by one; over the limit:
+   429, reason `rate`. Only requests that passed steps 1 and 2 count.
+4. The body limit: 413.
+5. The route's own `status` or `redirect` (reason `rule`); it takes no slot of
+   `max_requests`.
+6. The requests in flight: at the limit, 503, reason `busy`; else the request
+   holds a slot until its answer is sent or the client leaves (an upgraded
+   connection holds it while open). A route with `max_requests` whose counter
+   cannot be taken or tracked answers the same 503. Then the request headers
+   are changed and the backend is asked.
+
+**The answers.** Fixed texts and headers:
+
+| Status | Body | Headers | `reason` |
+|---|---|---|---|
+| 401 | `401 Unauthorized` | `WWW-Authenticate: Basic realm="<realm>", charset="UTF-8"`, `Cache-Control: no-store` | `password` |
+| 429, locked | `429 Too Many Requests` | `Retry-After` (the seconds left of the window, 1 to 60), `Cache-Control: no-store` | `password` |
+| 429, rate | `429 Too Many Requests` | `Retry-After` (`per_seconds` minus `now` modulo `per_seconds`, 1 to 60), `Cache-Control: no-store` | `rate` |
+| 503, busy | `service busy` | no `Retry-After` | `busy` |
+
+These are refusals: they carry neither the route's response headers nor
+cookie flags, as the 403 of 13.12.
+
+**The answer from the application.** The answer passes the route's response
+headers, then the cookie flags, then on a route with a password the cache
+rule, then the host's default headers (13.8). The cache rule: remove `public`
+and `s-maxage` from `Cache-Control`; add `private` when neither `private` nor
+`no-store` is there; add `Cache-Control: private` when the answer has none.
+Cookie flags are added to each `Set-Cookie` line alone, as `; Secure`,
+`; HttpOnly`, `; SameSite=Lax`; a line that cannot be parsed is removed
+alone and counted.
+
+**The guard.** A host is also sent with `guarded` when any route of it has a
+password, or has `rate` or `max_requests` on a path other than `/`.
+
+**Fail closed.** A failure of the plugin's own machinery in the password, the
+rate, the requests in flight or the request headers is a 503 and never a
+pass. A failure in the cookie or cache step removes every `Set-Cookie` of
+that answer and, on a route with a password, sets `Cache-Control: no-store`.
+A missing record, or a route whose record is not yet written, answers 503.
+
+**A change never opens a path.** The records a route names are written before
+the routes that name them and removed after them (13.12 gives the order for a
+plugin that commits in pieces). A changed record is replaced in one write,
+never deleted first. If the plugin cannot write a record it deletes the old
+one, so that the routes naming it answer 503 and an old password never stays
+in force, and it lists those routes in `refused` with the reason
+`auth record not written`.
+
+**An apply answers when the change is in force.** The plugin answers an apply
+only after every record of the table is in force for every new request: a
+request that begins after the answer meets the new key and the new hashes
+(an old password is 401, a new one is 200), never a mixture of the old and the
+new table. A plugin that applies in the background does not answer before it
+has finished. (What the core does between a change of a secret and its apply
+is the core's: its call may return before the table is rebuilt and sent.)
+
+**Request lines.** Four values of `reason` join the closed list: `password`
+(401 without `Basic` credentials, or 429 for a locked client), `password_wrong`
+(401 for a counted failure), `rate` (429) and `busy` (503).
+
+**Status.** The answer of the status hook may carry these counters, all
+omitted when zero or empty: `reloads_last_hour` (HAProxy; nginx 0),
+`zones_full` (names of the plugin's tables that were full, refused or evicted
+an entry at any time since the previous status call, so that a table that
+filled and drained between two calls is still named; the names are `authfail`
+for the lock's counters, `rate` for the rate counters, `busy` for the
+requests in flight, and the plugin's own names for its other tables, sorted;
+a plugin that cannot see a table's eviction looks at the table's use itself
+while requests flow, and remembers a table that was full until the next call,
+also when its entries have expired by then),
+`evictions` (counters evicted from a full table: best effort, a plugin that
+cannot count them says 0 and names the table in `zones_full`),
+`cookie_lines_removed`, `cookie_filter_failed` (answers whose `Set-Cookie`
+lines were all removed) and `script_failures` (the fixed markers counted).
+
+A plugin that must restart a worker to change a limit (a table size, a
+limit on the zones) may lose the counters of the lock, the rate and the
+requests in flight with it; the restart is counted in `reloads_last_hour`.
 
 ## 14. The proxy conformance suite
 
@@ -1024,6 +1201,27 @@ are not part of the shared JSON. The 14 cases:
 Every request that has a route is also checked for its request line (status and
 reason, in order) and for its counter; a 400 that no route took is checked
 against the `unrouted` counters.
+
+The cases of 13.13 run after them (`rules2_...`; the ones a plugin has no
+feature for are skipped). The ones of the fixes after the reviews:
+`rules2_password_lock_visitors` (a locked client stays locked while 9,000
+other clients ask once without credentials),
+`rules2_authorization_lines` (two `Authorization` lines are 400 on every
+host, not counted, no `password_wrong`), `rules2_password_plain_http` (a
+password route on a TLS host is 308 on port 80 whatever the redirect flag
+says), `rules2_guard_400_counted` (the 400 of the guard, `//admin` and
+`/admin;x` included, is a line with the id of the chosen route and reason
+`bad_request`), `rules2_zones_full` (20,000 clients with a counted failure name `authfail` in
+`zones_full`), `rules2_403_not_rate_counted` (a 403 of an address rule counts
+nothing for the rate). The drill fix adds `rules2_secret_rotation_in_force`
+(after each of 30 rotations of a record's key and password the very next
+request with the old password is 401 and with the new one 200) and
+`rules2_zones_full_rate` (60,000 distinct clients on a route with a rate of 10
+a minute are all answered, 200 or 503, and `rate` is in `zones_full`).
+`rules2_long_timeout` also checks that 301 and 1800
+seconds are refused without `max_requests`, and `rules2_cookie_flags` and
+`rules2_strip_basic` that a refusal carries neither the route's headers nor a
+cookie flag, and that `Bearer t, Basic c` loses its whole value.
 
 Listed difference of HAProxy: a raw 8-bit byte in the request line is answered
 400 by HAProxy's own parser (the percent-encoded form agrees with nginx and the

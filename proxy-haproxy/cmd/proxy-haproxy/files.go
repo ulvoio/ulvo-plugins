@@ -41,6 +41,11 @@ func writeFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
+// err400Text is the answer to a request that HAProxy's parser refuses: the same
+// 400 the plugin's rules make (plain text, "bad request"). An errorfile is the
+// whole HTTP response, with CRLF line ends.
+const err400Text = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbad request\n"
+
 // writeFiles writes the configuration below l.Root.
 func writeFiles(l layout, f files) error {
 	if err := os.MkdirAll(filepath.Join(l.Root, "m"), 0o700); err != nil {
@@ -55,6 +60,9 @@ func writeFiles(l layout, f files) error {
 		return err
 	}
 	if err := writeFile(l.lua(), []byte(podosLua)); err != nil {
+		return err
+	}
+	if err := writeFile(l.err400(), []byte(err400Text)); err != nil {
 		return err
 	}
 	return writeFile(l.cfg(), []byte(f.cfg()))

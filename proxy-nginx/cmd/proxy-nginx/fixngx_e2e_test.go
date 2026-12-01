@@ -240,7 +240,7 @@ func TestAccelHeadersAreNotPassedOn(t *testing.T) {
 // turned into dictionary entries.
 func splitWanted(t *testing.T, tbl sdk.ProxyTable) (state, []string) {
 	t.Helper()
-	split, err := adapter.SplitRules(tbl)
+	split, err := adapter.SplitRulesWith(tbl, features)
 	if err != nil {
 		t.Fatal(err)
 	}

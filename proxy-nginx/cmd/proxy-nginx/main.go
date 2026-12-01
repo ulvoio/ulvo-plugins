@@ -29,11 +29,18 @@ const (
 )
 
 //go:embed route.js
-var routeJS []byte
+var routeSrc []byte
+
+// routeJS is the script nginx runs: routeSrc, with the hooks of a test build
+// put in (testhooks_on.go); a product build runs routeSrc as it is.
+var routeJS = hookedRouteJS(routeSrc)
 
 // features are the rule features of protocol 0.3 this plugin implements; the
 // manifest's [proxy] features lists the same names (a test holds them equal).
-var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard}
+// The six of round 15f-2 are all declared: the trials N4a, N4b, N4c, N4e and
+// N4f of the design passed on nginx 1.30.8 (docs/design/stage-15-trial).
+var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard,
+	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout}
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -46,6 +53,12 @@ func main() {
 	// The adapter has a budget of 8 MiB: collect early. (A memory limit made the
 	// collector run all the time: 0.5 tick a second at rest.)
 	debug.SetGCPercent(25)
+	// No core file from the adapter or from nginx (master and workers inherit
+	// the limit): their memory holds password keys, hashes and Authorization
+	// headers. worker_rlimit_core 0 in the configuration is the second guard.
+	if err := adapter.NoCoreDumps(); err != nil {
+		fmt.Fprintln(os.Stderr, "plugin: cannot set RLIMIT_CORE to 0:", err)
+	}
 	dir := env("PODOS_PROXY_DIR", "/run/podos-proxy")
 	p, err := newProxy(dir, env("PODOS_PROXY_BIN", "/usr/sbin/nginx"),
 		env("PODOS_PROXY_JS_MODULE", "/usr/lib/nginx/modules/ngx_http_js_module.so"))
@@ -68,19 +81,23 @@ type proxy struct {
 	readyOnce   sync.Once
 	trimmed     sync.Once
 
-	mu       sync.Mutex
-	started  bool
-	cli      *sdk.Client
-	conf     string
-	ls       []listenSpec
-	have     state
-	want     state
-	ids      []string
-	gen      uint64
-	table    sdk.ProxyTable // the table last applied: the Meter's keys again when a push fails
-	routes   int
-	backends int
-	lastErr  string
+	mu      sync.Mutex
+	started bool
+	cli     *sdk.Client
+	conf    string
+	ls      []listenSpec
+	have    state
+	want    state
+	ids     []string
+	gen     uint64
+	table   sdk.ProxyTable // the table last applied: the Meter's keys again when a push fails
+	// round 15f-2
+	authFailed []string      // ids of the password records the last push could not write
+	lastPIDs   []int         // the worker pids reap last posted (reapLoop only)
+	reapNow    chan struct{} // a worker died: reap at once
+	routes     int
+	backends   int
+	lastErr    string
 }
 
 func newProxy(dir, bin, module string) (*proxy, error) {
@@ -122,6 +139,14 @@ func newProxy(dir, bin, module string) (*proxy, error) {
 	st := &ownStats{get: p.n.get, calls: p.n.ctlCalls.Load, lost: p.n.logLost.Load}
 	p.rep.Meter().SetOwn(st.read)
 	p.n.busy = p.rep.Wake
+	p.reapNow = make(chan struct{}, 1)
+	p.n.workerDied = func() {
+		select {
+		case p.reapNow <- struct{}{}:
+		default:
+		}
+	}
+	go p.reapLoop()
 	adapter.StartReaper(&p.n.startMu, func() int { return int(p.n.pid.Load()) })
 	go p.rep.Read(pc)
 	go p.rep.Pump(p.stop)
@@ -176,7 +201,7 @@ func writeAtomic(path, text string) error {
 func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
 	// A rule field the adapter refuses closes that route only; a table that sets
 	// the visitor address header with address rules is refused whole.
-	split, err := adapter.SplitRules(t)
+	split, err := adapter.SplitRulesWith(t, features)
 	if err != nil {
 		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
 	}
@@ -243,6 +268,12 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 		p.rep.Meter().SetTable(oldTable)
 		return sdk.ProxyApplied{}, err
 	}
+	// A record that could not be written was deleted: the routes that name it
+	// answer 503 and are listed, by route, with the reason of the protocol.
+	nw := p.authNotWritten(split.Table)
+	refused = append(refused, nw...)
+	refused = append(refused, p.authRecordsRefused(split.Table)...)
+	ruleRoutes -= len(nw) // they have a password, so they were counted: they are not loaded
 	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "rule_routes", ruleRoutes, "refused", len(refused), "ms", time.Since(began).Milliseconds())
 	p.want, p.ids, p.gen, p.table = w, ids, t.Generation, t
 	// The start (certificates, the first table, TLS in the client) leaves
@@ -284,6 +315,8 @@ func (p *proxy) Status(ctx context.Context) (sdk.ProxyStatus, error) {
 	defer p.mu.Unlock()
 	p.rep.Wake() // the gauges are looked at when the core asks
 	w, o := p.n.workers()
-	return sdk.ProxyStatus{Running: p.n.pid.Load() != 0, Software: "nginx", SoftwareVersion: p.n.version, Generation: p.gen,
-		Since: p.n.since, Routes: p.routes, Backends: p.backends, Workers: w, OldWorkers: o, LastError: p.lastErr}, nil
+	st := sdk.ProxyStatus{Running: p.n.pid.Load() != 0, Software: "nginx", SoftwareVersion: p.n.version, Generation: p.gen,
+		Since: p.n.since, Routes: p.routes, Backends: p.backends, Workers: w, OldWorkers: o, LastError: p.lastErr}
+	p.statusCounters(&st)
+	return st, nil
 }

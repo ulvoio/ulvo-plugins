@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/podos-org/podos-plugins/internal/adapter"
+	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
@@ -15,7 +17,42 @@ import (
 type state map[string]map[string]string
 
 func newState() state {
-	return state{"routes": {}, "hosts": {}, "certs": {}}
+	return state{"routes": {}, "hosts": {}, "certs": {}, "auth": {}}
+}
+
+// authRecords turns the table's auth list into dictionary entries: id -> the
+// record's text. A record that fails the shared check is left out (the routes
+// that name it are refused, and an old copy in the zone is deleted); two
+// records of one id refuse the whole table. The problems are never shown with a
+// key or a hash: CheckAuth's texts hold none.
+// validAuth is the check of the protocol (CheckAuth) on a wire record.
+func validAuth(a sdk.ProxyAuthRecord) bool {
+	rec := pathrule.AuthRecord{ID: a.ID, Realm: a.Realm, Key: a.Key}
+	for _, u := range a.Users {
+		rec.Users = append(rec.Users, pathrule.AuthUser{Name: u.Name, Hash: u.Hash})
+	}
+	return len(pathrule.CheckAuth(rec)) == 0
+}
+
+func authRecords(list []sdk.ProxyAuthRecord) (map[string]string, error) {
+	out := map[string]string{}
+	seen := map[string]bool{}
+	for _, a := range list {
+		if seen[a.ID] {
+			return nil, errors.New("two auth records have one id")
+		}
+		seen[a.ID] = true
+		if !validAuth(a) {
+			continue
+		}
+		r := authRec{R: a.Realm, K: a.Key, U: [][2]string{}}
+		for _, u := range a.Users {
+			r.U = append(r.U, [2]string{u.Name, u.Hash})
+		}
+		b, _ := json.Marshal(r)
+		out[a.ID] = string(b)
+	}
+	return out, nil
 }
 
 type hostRec struct {
@@ -29,6 +66,10 @@ type hostRec struct {
 	// ones of every host: the walk of a request starts there. Always written (0
 	// is a host with the root only); a record without it is walked in full.
 	D int `json:"d"`
+	// HBA: some route of the host has a password, so a Basic Authorization is
+	// removed toward the application on every route of the host (preemptive
+	// credentials of browsers).
+	HBA bool `json:"hba,omitempty"`
 }
 
 // segments is the number of segments of a route's path: normPath leaves no
@@ -51,6 +92,52 @@ type routeRec struct {
 	ND int     `json:"nd,omitempty"` // bit i: the rule named the i-th default header of route.js
 	AL [][]int `json:"al,omitempty"` // allow ranges: address bytes then the bit length
 	DN [][]int `json:"dn,omitempty"`
+	// Round 15f-2 (route.js reads them by these names).
+	A  string      `json:"a,omitempty"`  // the auth record's id: the route asks a password (and gets the cache rule)
+	Q  *rateRec    `json:"q,omitempty"`  // rate
+	MX *flightRec  `json:"mx,omitempty"` // requests in flight
+	CK *cookieRec  `json:"ck,omitempty"` // cookie flags
+	RQ *reqHdrsRec `json:"rq,omitempty"` // request headers, by slot
+}
+
+type rateRec struct {
+	I string `json:"i"` // the origin route's id
+	N int    `json:"n"`
+	S int    `json:"s"` // 1 or 60 seconds
+}
+
+type flightRec struct {
+	I string `json:"i"`
+	N int    `json:"n"`
+}
+
+type cookieRec struct {
+	S  bool   `json:"s,omitempty"`
+	H  bool   `json:"h,omitempty"`
+	SS string `json:"ss,omitempty"`
+}
+
+// reqHdrsRec holds the slots (indexes of pathrule.RequestHeaderNames) of the
+// request headers a rule sets, with their values, and removes.
+type reqHdrsRec struct {
+	S []slotValue `json:"s,omitempty"`
+	R []int       `json:"r,omitempty"`
+}
+
+// slotValue is written as [slot, "value"].
+type slotValue struct {
+	Slot  int
+	Value string
+}
+
+func (s slotValue) MarshalJSON() ([]byte, error) { return json.Marshal([]any{s.Slot, s.Value}) }
+
+// authRec is an auth record in the auth dictionary: the realm, the key and the
+// users as [name, hash]. Its text is a secret: it is never logged.
+type authRec struct {
+	R string      `json:"r"`
+	K string      `json:"k"`
+	U [][2]string `json:"u"`
 }
 
 type ansRec struct {
@@ -93,8 +180,44 @@ func rangeRecs(list []string) ([][]int, error) {
 // ruleFields puts the rule fields of a route (already checked by
 // adapter.SplitRules) into its record. An error means nginx cannot hold this
 // route's rule: the caller installs the route closed.
-func ruleFields(rt sdk.ProxyRoute, rec *routeRec) error {
+func ruleFields(rt sdk.ProxyRoute, rec *routeRec, auths map[string]bool) error {
 	rec.W = rt.Rewrite
+	if rt.Auth != "" {
+		if !auths[rt.Auth] {
+			return errors.New("the password record is missing or not valid")
+		}
+		rec.A = rt.Auth
+		rec.AP = false // a password never answers on port 80 of a TLS host: the redirect is forced
+	}
+	if x := rt.Rate; x != nil {
+		rec.Q = &rateRec{I: x.ID, N: x.Requests, S: x.PerSeconds}
+	}
+	if x := rt.MaxRequests; x != nil {
+		rec.MX = &flightRec{I: x.ID, N: x.Requests}
+	}
+	if x := rt.Cookies; x != nil && (x.Secure || x.HTTPOnly || x.SameSite != "") {
+		rec.CK = &cookieRec{S: x.Secure, H: x.HTTPOnly, SS: x.SameSite}
+	}
+	if x := rt.RequestHeaders; x != nil {
+		rq := &reqHdrsRec{}
+		for _, p := range x.Set {
+			i := slotOf(p[0])
+			if i < 0 {
+				return errors.New("a request header name is not on the list")
+			}
+			rq.S = append(rq.S, slotValue{i, p[1]})
+		}
+		for _, n := range x.Remove {
+			i := slotOf(n)
+			if i < 0 {
+				return errors.New("a request header name is not on the list")
+			}
+			rq.R = append(rq.R, i)
+		}
+		if len(rq.S) > 0 || len(rq.R) > 0 {
+			rec.RQ = rq
+		}
+	}
 	if a := rt.Answer; a != nil {
 		rec.AN = &ansRec{S: a.Status, L: a.Location, K: a.KeepPath}
 	}
@@ -158,6 +281,15 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 	if _, err := netip.ParseAddrPort(t.DaemonBackend); err != nil {
 		return nil, nil, nil, fmt.Errorf("daemon_backend: %w", err)
 	}
+	recs, err := authRecords(t.Auth)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	auths := make(map[string]bool, len(recs))
+	for id, text := range recs {
+		w["auth"][id] = text
+		auths[id] = true
+	}
 	w["hosts"][" daemon"] = t.DaemonBackend
 	w["hosts"][" attempts"] = fmt.Sprint(t.Limits.DialAttempts)
 	seen := map[string]bool{}
@@ -175,7 +307,7 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 		if err := checkName(k); err != nil || k == "" {
 			return nil, nil, nil, fmt.Errorf("host %q is not valid", h.Host)
 		}
-		r := hostRec{R: h.RedirectHTTPS, H: h.HSTS, G: h.Guarded, X: hasExact[k], D: max(depth[k], depth[""])}
+		r := hostRec{R: h.RedirectHTTPS, H: h.HSTS, G: h.Guarded, X: hasExact[k], D: max(depth[k], depth[""]), HBA: h.StripBasic}
 		if h.TLS == "on" {
 			if h.Certificate == "" {
 				return nil, nil, nil, fmt.Errorf("host %s: tls on without a certificate", k)
@@ -198,24 +330,26 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 			return nil, nil, nil, fmt.Errorf("route %s has backends and to_daemon", rt.ID)
 		}
 		rec := routeRec{ID: rt.ID, D: rt.ToDaemon, M: rt.MaxBodyBytes, T: rt.ResponseTimeoutSeconds,
-			PO: rt.PlainOnly, AP: rt.AllowPlainHTTP, SH: rt.SecurityHeaders}
+			PO: rt.PlainOnly, AP: rt.AllowPlainHTTP && rt.Auth == "", SH: rt.SecurityHeaders}
 		for _, b := range rt.Backends {
 			if _, err := netip.ParseAddrPort(b.Addr); err != nil {
 				return nil, nil, nil, fmt.Errorf("route %s: backend: %w", rt.ID, err)
 			}
 			rec.B = append(rec.B, b.Addr)
 		}
-		b, err := recordOf(rt, &rec)
+		b, err := recordOf(rt, &rec, auths)
 		if err != nil {
 			// nginx cannot hold this route's rule: the route stays in the table,
 			// closed (no backend, no rule), and is named in the answer.
 			field := "rule"
 			if !adapter.HasRuleFields(rt) {
 				field = "backends" // only the record's size can fail here
+			} else if rt.Auth != "" && !auths[rt.Auth] {
+				field = "auth"
 			}
 			refused = append(refused, sdk.ProxyRefusedRoute{ID: rt.ID, Field: field, Reason: "nginx cannot hold the route: " + err.Error()})
 			b, _ = json.Marshal(routeRec{ID: rt.ID, M: rt.MaxBodyBytes, T: rt.ResponseTimeoutSeconds,
-				PO: rt.PlainOnly, AP: rt.AllowPlainHTTP, SH: rt.SecurityHeaders})
+				PO: rt.PlainOnly, AP: rt.AllowPlainHTTP && rt.Auth == "", SH: rt.SecurityHeaders})
 		}
 		key := k + " " + normPath(rt.Path)
 		if rt.Exact {
@@ -228,9 +362,9 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 
 // recordOf is the route's record as JSON; the rule fields are added only when
 // the route has any.
-func recordOf(rt sdk.ProxyRoute, rec *routeRec) ([]byte, error) {
+func recordOf(rt sdk.ProxyRoute, rec *routeRec, auths map[string]bool) ([]byte, error) {
 	if adapter.HasRuleFields(rt) {
-		if err := ruleFields(rt, rec); err != nil {
+		if err := ruleFields(rt, rec, auths); err != nil {
 			return nil, err
 		}
 	}

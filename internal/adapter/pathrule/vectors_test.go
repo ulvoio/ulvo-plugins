@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -46,6 +47,76 @@ func TestVectorsPureGroups(t *testing.T) {
 	if len(v.Clean) < 60 || len(v.Hosts) < 30 || len(v.Encode) < 20 || len(v.Accept) < 25 || len(v.Refuse) < 90 {
 		t.Errorf("the file is thin: clean %d hosts %d encode %d accept %d refuse %d", len(v.Clean), len(v.Hosts), len(v.Encode), len(v.Accept), len(v.Refuse))
 	}
+	if len(v.Basic) < 25 || len(v.AuthID) < 6 || len(v.AuthHash) < 6 || len(v.ClientKey) < 10 || len(v.Window) < 8 || len(v.Cookie) < 25 || len(v.Cache) < 15 {
+		t.Errorf("the 15f-2 groups are thin: basic %d auth_id %d auth_hash %d client_key %d window %d cookie %d cache %d",
+			len(v.Basic), len(v.AuthID), len(v.AuthHash), len(v.ClientKey), len(v.Window), len(v.Cookie), len(v.Cache))
+	}
+}
+
+// Every password request vector says that the backend never sees
+// Authorization (review S10), except the one that shows a Bearer one passing
+// on a route without a password, and the redirect before any route.
+func TestVectorsPasswordRequestsAbsentUpstream(t *testing.T) {
+	v := loadVectors(t)
+	n := 0
+	for _, q := range v.Requests {
+		if q.Group != "rules2_password" {
+			continue
+		}
+		n++
+		if q.Want.UpstreamHeaders["Authorization"] != "" {
+			continue
+		}
+		if !slices.Contains(q.Want.AbsentUpstream, "authorization") {
+			t.Errorf("%s: absent_upstream lacks authorization", q.Name)
+		}
+	}
+	if n < 15 {
+		t.Errorf("only %d password requests", n)
+	}
+}
+
+// The groups the core can run now are run, the others are skipped with a
+// named reason; no request is in a group nobody accounts for.
+func TestVectorsGroupsAreRunOrSkippedWithAReason(t *testing.T) {
+	v := loadVectors(t)
+	run, skipped := map[string]int{}, map[string]string{}
+	for _, q := range v.Requests {
+		if r := GroupSkipReason(q.Group); r != "" {
+			skipped[q.Group] = r
+		} else {
+			run[q.Group]++
+		}
+	}
+	if len(run) == 0 || skipped["rules2_password"] == "" || skipped["rules2_request_headers"] == "" {
+		t.Errorf("run %v skipped %v", run, skipped)
+	}
+	for g := range skipped {
+		t.Logf("skipped %s: %s", g, skipped[g])
+	}
+}
+
+// The 15f-2 files are checked by the generator's own rules too: tables are
+// sound and the closed request header list is spelled the same here and in the
+// refuse vectors.
+func TestVectorsRefuseEveryClosedRequestHeader(t *testing.T) {
+	v := loadVectors(t)
+	names := map[string]bool{}
+	for _, r := range v.Refuse {
+		if h := r.Fields.RequestHeaders; h != nil {
+			for _, kv := range h.Set {
+				names[strings.ToLower(kv[0])] = true
+			}
+			for _, n := range h.Remove {
+				names[strings.ToLower(n)] = true
+			}
+		}
+	}
+	for _, n := range ClosedRequestHeaders {
+		if !names[n] {
+			t.Errorf("no refuse vector for the closed request header %s", n)
+		}
+	}
 }
 
 // Every spelling of the review's first conformance case is in the file, on
@@ -71,8 +142,8 @@ func TestVectorsHoldTheEighteenSpellings(t *testing.T) {
 func TestLoadVectorsRefusesBadFiles(t *testing.T) {
 	good := string(readVectors(t))
 	for name, bad := range map[string]string{
-		"version":       strings.Replace(good, `"version": 1`, `"version": 2`, 1),
-		"unknown key":   strings.Replace(good, `"version": 1,`, `"version": 1, "extra": 1,`, 1),
+		"version":       strings.Replace(good, `"version": 2`, `"version": 1`, 1),
+		"unknown key":   strings.Replace(good, `"version": 2,`, `"version": 2, "extra": 1,`, 1),
 		"closed list":   strings.Replace(good, `"connection",`, ``, 1),
 		"peer":          strings.Replace(good, `"peer":"127.0.0.1"`, `"peer":"10.9.9.9"`, 1),
 		"unknown table": strings.Replace(good, `"table":"guard_admin"`, `"table":"nope"`, 1),

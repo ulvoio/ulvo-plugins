@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 
+	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
@@ -23,6 +25,7 @@ type layout struct{ Dir, Root string }
 
 func (l layout) cfg() string             { return l.Root + "/haproxy.cfg" }
 func (l layout) lua() string             { return l.Root + "/podos.lua" }
+func (l layout) err400() string          { return l.Root + "/400.http" }
 func (l layout) crtList() string         { return l.Root + "/crt.list" }
 func (l layout) mapPath(n string) string { return l.Root + "/m/" + n + ".map" }
 func (l layout) pem(id string) string    { return l.Dir + "/crt/" + pemName(id) }
@@ -68,7 +71,11 @@ func (l layout) logSock() string     { return l.Dir + "/log.sock" }
 // last, so a route that left lost its address rule while its line was still
 // there, and a route whose kind changed had no rule for a moment.)
 var (
-	perIDMaps   = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr"}
+	// Round 15f-2: authk and auth (the records, by auth id) come BEFORE ra (the
+	// route's auth id) in the union step, so a password is in force at the
+	// commit that a route names it (the order of a route that loses one is the
+	// reverse of a harmless 503: the record goes first, then the line that names it).
+	perIDMaps   = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck"}
 	routingAdd  = []string{"exact80", "exact443", "route80", "route443", "acme", "hosts"}
 	routingDrop = []string{"route80", "route443", "exact80", "exact443", "acme", "hosts"}
 	mapNames    = slices.Concat(perIDMaps, routingAdd)
@@ -156,6 +163,10 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	// still called experimental in 3.4. lua-load: the one fixed script
 	// (lua.go); tune.lua.maxmem bounds it (luaMaxMemMiB, measured at the caps).
 	w("global\n    nbthread 1\n    maxconn 8192\n    hard-stop-after 1h\n    stats socket %s mode 600 level admin\n", l.sock())
+	// tune.stick-counters 4 (H7): sc0 and sc1 the password lock (/64 and /48), sc2
+	// the rate, sc3 the requests in flight. No set-dumpable: a core dump (which
+	// would hold keys and hashes) stays off; a test holds it.
+	w("    tune.stick-counters 4\n")
 	w("    expose-experimental-directives\n    tune.lua.maxmem %d\n    tune.lua.bool-sample-conversion normal\n    lua-load %s\n", luaMaxMemMiB, l.lua())
 	w("    tune.bufsize %d\n    tune.maxrewrite 1024\n    tune.http.maxhdr 100\n    tune.ssl.cachesize 4000\n", lim.HeaderBytes+bufsizeExtra)
 	w("    tune.h2.fe.max-concurrent-streams %d\n", lim.HTTP2MaxStreams)
@@ -165,22 +176,37 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	common := func() {
 		w("    mode http\n    timeout http-request %ds\n    timeout http-keep-alive %ds\n    timeout client %ds\n    timeout client-fin 30s\n",
 			lim.HeaderTimeoutSeconds, lim.IdleTimeoutSeconds, lim.BodyIdleTimeoutSeconds)
-		w("    timeout connect %ds\n    timeout server %ds\n    timeout server-fin 30s\n    timeout tunnel 1h\n    timeout queue 10s\n",
-			lim.DialTimeoutSeconds, lim.BodyIdleTimeoutSeconds)
+		w("    timeout connect %ds\n    timeout server %ds\n    timeout server-fin 30s\n    timeout tunnel %ds\n    timeout queue 10s\n",
+			lim.DialTimeoutSeconds, lim.BodyIdleTimeoutSeconds, tunnelPlainSeconds)
 		for _, e := range []struct {
 			code int
 			text string
 		}{{400, "bad request"}, {408, "request timeout"}, {500, "internal error"}, {502, "bad gateway"}, {503, "service unavailable"}, {504, "gateway timeout"}} {
 			w("    http-error status %d content-type text/plain string \"%s\\n\"\n", e.code, e.text)
 		}
+		// The 400 that HAProxy's own parser makes (a raw "#", two different Host
+		// lines, a bad method) is the plugin's text too (round 15f-2 fix, sec S7b):
+		// `http-error` does not reach it on 3.4.8 (tried), `errorfile` does.
+		w("    errorfile 400 %s\n", l.err400())
 	}
 	w("defaults fdef\n    option http-restrict-req-hdr-names delete\n")
 	common()
 	w("\ndefaults routes\n")
 	common()
-	w("    balance roundrobin\n    retries %d\n    option redispatch 1\n    retry-on conn-failure\n    http-reuse safe\n", lim.DialAttempts-1)
+	// abortonclose: a client that leaves gives its max_requests slot back at once
+	// (round 15f-2), also while the application is still working on the request.
+	w("    option abortonclose\n    balance roundrobin\n    retries %d\n    option redispatch 1\n    retry-on conn-failure\n    http-reuse safe\n", lim.DialAttempts-1)
 	// the conditional form: an unconditional var() here crashed runtime-added backends
-	w("    http-request set-timeout server var(txn.to) if { var(txn.to) -m found }\n\n")
+	w("    http-request set-timeout server var(txn.to) if { var(txn.to) -m found }\n")
+	// An upgraded connection (the tunnel) is idle for at most 300 s (the defaults
+	// above), and for 3600 s only on a route with max_requests of 1 to 100 and on
+	// a route of the daemon with no timeout: the same rule as the nginx plugin's
+	// timeTier. A frontend cannot set this timeout (it has no backend capability),
+	// the backend does, from the variables the frontend set.
+	long := fmt.Sprintf("    http-request set-timeout tunnel %ds if ", tunnelLongSeconds)
+	w("%s{ var(txn.qbm) -m int ge 1 } { var(txn.qbm) -m int le %d }\n", long, pathrule.MaxLongInFlight)
+	w("%s{ var(txn.dk) -m found } { var(txn.to) -m int ge %d }\n\n", long, tunnelLongSeconds*1000)
+	stickTables(&b)
 	for _, s := range ls {
 		if s.TLS {
 			continue
@@ -245,6 +271,9 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// S4: first of all.
 	r(ret(400, "bad request", `if { req.hdr_names(:) -m reg -i "(^|:)podos-" }`))
 	r(ret(400, "bad request", `if { req.hdr_cnt(host) gt 1 }`))
+	// Two Authorization lines are no credential (nginx answers 400 as well): 400
+	// before the password step, so the request is never counted for the lock.
+	r(ret(400, "bad request", `if { req.fhdr_cnt(authorization) gt 1 }`))
 	// One Upgrade line whose whole value is "websocket". The fetches that split
 	// a header at its commas (req.hdr) would let "websocket, h2c" and a second
 	// line through, so the whole-line forms are used: req.fhdr, req.fhdr_cnt.
@@ -308,6 +337,9 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 		// The redirect is no route's request (protocol 0.3, order of a request): the
 		// route is forgotten once it is known to be redirected.
 		r(fmt.Sprintf(`http-request set-var(txn.rd) int(1) if { var(txn.hf) -m sub r } !{ var(txn.id),map(%s) -m found }`, l.mapPath("plainok")))
+		// A password is never asked on port 80 of a host with TLS (round 15f-2 fix,
+		// sec S2), whatever the host's redirect flag says: 308, like the flagged host.
+		r(fmt.Sprintf(`http-request set-var(txn.rd) int(1) if { var(txn.hf) -m sub t } { var(txn.id),map_str(%s) -m found } !{ var(txn.id),map(%s) -m found }`, l.mapPath("ra"), l.mapPath("plainok")))
 		r(`http-request unset-var(txn.id) if { var(txn.rd) -m found }`)
 		r(`http-request redirect code 308 location "https://%[var(txn.host)]%[pathq]" if { var(txn.rd) -m found }`)
 	}
@@ -315,8 +347,13 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// (two ACLs, two matching methods: one var says whether either holds)
 	r(`http-request set-var(txn.ab) int(1) if { var(txn.hf) -m sub g } !{ var(txn.am) -m found } p_amb`)
 	r(`http-request set-var(txn.ab) int(1) if { var(txn.hf) -m sub g } !{ var(txn.am) -m found } p_bsl`)
+	// Round 15f-2 fix, sec S7: more than 512 slashes in the raw path (the most a
+	// route's path can hold) is a 400 on a guarded host, as nginx answers: nothing
+	// legitimate asks for one. field(514,/) exists when there are 513 slashes.
+	r(`http-request set-var(txn.ab) int(1) if { var(txn.hf) -m sub g } !{ var(txn.am) -m found } { path,field(514,/) -m found }`)
 	r(`http-request set-var(txn.n) str(bad_request) if { var(txn.ab) -m found }`)
-	r(`http-request unset-var(txn.id) if { var(txn.ab) -m found }`) // a refusal before the route: no route's count
+	// The guard's 400 keeps the id of the route the cleaned path chose (round
+	// 15f-2 fix, sec S6): its access line says which route was probed.
 	r(ret(400, "bad request", `if { var(txn.ab) -m found }`))
 	r(ret(404, "unknown host", `unless { var(txn.id) -m found }`))
 	r(fmt.Sprintf(`http-request set-var(txn.dk) var(txn.id),map(%s)`, l.mapPath("daemon")))
@@ -327,7 +364,7 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// F9, 7: deny, then allow, on the peer of the socket (src,hex: 4 or 16
 	// bytes); the check is Lua, entered only for a route with an address rule.
 	r(fmt.Sprintf(`http-request set-var(txn.ac) var(txn.id),map_str(%s)`, l.mapPath("addr")))
-	r(`http-request set-var(txn.pr) src,hex if { var(txn.ac) -m found }`)
+	frontendClient(r, l)
 	r(`http-request lua.podos_gate if { var(txn.ac) -m found }`)
 	// Fail closed (round 15f-1, M3). HAProxy goes on with the next rule when a
 	// Lua action fails (out of memory, an error, a timeout), which would be a
@@ -335,9 +372,12 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// a request through (a refusal ends the transaction inside Lua), and this rule
 	// answers 503 for any request of an address-ruled route that is not marked.
 	r(ret(503, "service unavailable", `if { var(txn.ac) -m found } !{ var(txn.ok) -m found }`))
+	// Round 15f-2, steps 8 and 9 (limits_conf.go): the password, then the rate.
+	frontendPassword(r, l)
+	frontendRate(r, l)
 	r(fmt.Sprintf(`http-request set-var(txn.max) var(txn.id),map_str_int(%s,0)`, l.mapPath("body")))
 	r(ret(413, "request too large", `if { var(txn.max) -m int gt 0 } { req.hdr_val(content-length),sub(txn.max) gt 0 }`))
-	r(fmt.Sprintf(`http-request set-var(txn.to) var(txn.id),map_str_int(%s,3600000)`, l.mapPath("timeout")))
+	r(fmt.Sprintf(`http-request set-var(txn.to) var(txn.id),map_str_int(%s,60000)`, l.mapPath("timeout")))
 	r(fmt.Sprintf(`http-request set-var(txn.sh) var(txn.id),map(%s)`, l.mapPath("sec")))
 	// The rule's header changes (response side) and its own answer.
 	r(fmt.Sprintf(`http-request set-var(txn.hd) var(txn.id),map_str(%s)`, l.mapPath("hdr")))
@@ -347,6 +387,9 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// podos_answer ends the transaction with its reply; reaching this rule means
 	// it failed, and the request must not go on to the backend.
 	r(ret(503, "service unavailable", `if { var(txn.an) -m found }`))
+	// Round 15f-2, step 12: the requests in flight, then the request headers.
+	frontendBusy(r, l)
+	frontendRequestHeaders(r, l)
 	// rewrite: the upstream path is the rewrite plus the rest of the cleaned
 	// path behind the route's path (already in the encoded form of EncodePath);
 	// the raw query stays. Without a rewrite the raw request goes on unchanged.
@@ -386,6 +429,7 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// a policy) must not let the application's answer through unchanged when
 	// the script failed half way; txn.hok is set by its last statement.
 	r(`http-response return status 503 content-type text/plain string "service unavailable\n" if { var(txn.hd) -m found } !{ var(txn.hok) -m found }`)
+	frontendResponse(r, l)
 	nd := func(h string) string { return fmt.Sprintf(`!{ var(txn.nd) -m sub ",%s," }`, strings.ToLower(h)) }
 	sec := func(h, val, modes string) {
 		r(fmt.Sprintf(`http-response set-header %s "%s" if { var(txn.sh) -m str %s } !{ res.hdr(%s) -m found } %s`, h, val, modes, h, nd(h)))
@@ -424,13 +468,27 @@ func (m *model) maps() map[string]string {
 		if hr.HSTS {
 			flags += "h"
 		}
+		if hr.TLS {
+			flags += "t"
+		}
 		if hr.Guarded {
 			flags += "g"
 		}
 		if hr.HasExact {
 			flags += "e"
 		}
+		if hr.StripBasic {
+			flags += "b"
+		}
 		line("hosts", h, flags)
+	}
+	// the auth records, sorted (the key and the realm; one line a user)
+	for _, aid := range slices.Sorted(maps.Keys(m.Auth)) {
+		a := m.Auth[aid]
+		line("authk", aid, a.KeyB64+";"+pct(a.Realm))
+		for _, u := range a.Users {
+			line("auth", aid+":"+u.Name, u.Hash)
+		}
 	}
 	ids := make([]string, 0, len(m.Routes))
 	for id := range m.Routes {
@@ -465,6 +523,13 @@ func (m *model) maps() map[string]string {
 		}
 		if rt.Rules.Addr != "" {
 			line("addr", id, rt.Rules.Addr)
+		}
+		for _, rec := range []struct{ name, val string }{
+			{"ra", rt.Rules.Auth}, {"rate", rt.Rules.Rate}, {"busy", rt.Rules.Busy}, {"rq", rt.Rules.RQ}, {"ck", rt.Rules.CK},
+		} {
+			if rec.val != "" {
+				line(rec.name, id, rec.val)
+			}
 		}
 		if rt.PlainOnly || rt.AllowPlain {
 			line("plainok", id, "1")

@@ -162,6 +162,9 @@ func inlineRuleGroup(group string) ruleGroup {
 	case "rules_limits":
 		return groupLimits()
 	}
+	if g, ok := inlineRules2(group); ok { // round 15f-2: proxycases_round15f2.go
+		return g
+	}
 	return ruleGroup{}
 }
 
@@ -660,11 +663,27 @@ func caseRulesRefuseVectors(t *testing.T, f *pfx) {
 		routes = append(routes, r)
 		items = append(items, refuseItem{id, name, field, refuse, fl})
 	}
+	// The vectors of round 15f-2 that need a feature the plugin may not declare
+	// yet, an auth record or a long timeout are left to the sdk track: the
+	// plugin closes such a route (adapter.SplitRules) and the track lifts that
+	// per feature.
+	skipped := 0
 	for _, a := range v.Accept {
+		if round15f2Vector(a.Fields, a.Auth, a.Timeout) {
+			skipped++
+			continue
+		}
 		add(a.Name, "", false, a.Fields)
 	}
 	for _, r := range v.Refuse {
+		if round15f2Vector(r.Fields, r.Auth, r.Timeout) {
+			skipped++
+			continue
+		}
 		add(r.Name, r.Field, true, r.Fields)
+	}
+	if skipped > 0 {
+		t.Logf("left to rules2_refuse_vectors: %d vectors of round 15f-2 (an auth record, a long timeout or a field of a feature this case does not declare)", skipped)
 	}
 	tbl := f.table([]sdk.ProxyHost{plainHost("shop.test")}, append(routes, rt("r-0", "shop.test", "/", b))...)
 	ctx, cancel := context30()
@@ -722,6 +741,12 @@ func caseRulesRefuseVectors(t *testing.T, f *pfx) {
 			t.Errorf("the refused route %s answers %d, want 503", id, a.StatusCode)
 		}
 	}
+}
+
+// round15f2Vector reports whether an accept or refuse vector holds something
+// of round 15f-2: a field of the new features, an auth record or a timeout.
+func round15f2Vector(f pathrule.Fields, auth *pathrule.AuthRecord, timeout int) bool {
+	return auth != nil || timeout != 0 || len(adapter.FeatureOf(f, 0)) > 0
 }
 
 type refuseItem struct {

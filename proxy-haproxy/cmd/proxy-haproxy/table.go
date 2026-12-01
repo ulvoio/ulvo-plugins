@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
@@ -24,6 +27,16 @@ const (
 	bufsizeExtra   = 1024
 	minHeaderBytes = minBufsize - bufsizeExtra
 	maxRoutes      = 20000
+
+	// The response timeout: up to 300 s for any route, longer only with
+	// max_requests (pathrule.CheckLongTimeout); a route with none gets 60 s.
+	maxPlainTimeoutSeconds = 300
+	defaultTimeoutMS       = 60 * 1000
+
+	// The idle time of an upgraded connection: 300 s, and 3600 s on a route with
+	// max_requests (and on the daemon's own routes).
+	tunnelPlainSeconds = maxPlainTimeoutSeconds
+	tunnelLongSeconds  = pathrule.LongTimeout
 )
 
 var (
@@ -53,6 +66,9 @@ type host struct {
 	HSTS     bool
 	Guarded  bool // the core's flag: an ambiguous path spelling is answered 400
 	HasExact bool // a route of the host is exact: the exact map is looked up for it
+	// StripBasic: some route of the host has a password; a Basic Authorization
+	// is removed toward the application on every route of it (round 15f-2, S2).
+	StripBasic bool
 }
 
 type route struct {
@@ -87,6 +103,8 @@ type model struct {
 	// what it takes off the count of RuleRoutes.
 	Refused     []sdk.ProxyRefusedRoute
 	ClosedRules int
+	// Auth are the checked auth records the routes name (round 15f-2), by id.
+	Auth map[string]authRec
 }
 
 // certIDs are the certificates the table needs, sorted.
@@ -184,7 +202,7 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		if _, dup := m.Hosts[k]; dup {
 			return nil, fmt.Errorf("host %s is listed twice", k)
 		}
-		r := host{Name: k, Redirect: h.RedirectHTTPS, HSTS: h.HSTS, Guarded: h.Guarded}
+		r := host{Name: k, Redirect: h.RedirectHTTPS, HSTS: h.HSTS, Guarded: h.Guarded, StripBasic: h.StripBasic}
 		switch h.TLS {
 		case "on":
 			if !certPattern.MatchString(h.Certificate) {
@@ -197,6 +215,31 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		}
 		m.Hosts[k] = r
 	}
+	// Round 15f-2: the auth records. Two of one id refuse the table; a record
+	// that fails its check or cannot be written is left out, and every route
+	// that names it is installed closed (503) and named in refused (M1).
+	m.Auth = map[string]authRec{}
+	badAuth := map[string]string{}
+	for _, a := range t.Auth {
+		if _, dup := m.Auth[a.ID]; dup {
+			return nil, fmt.Errorf("auth record listed twice")
+		}
+		if _, dup := badAuth[a.ID]; dup {
+			return nil, fmt.Errorf("auth record listed twice")
+		}
+		rec, err := checkAuthRecord(a)
+		if err == nil && authWriteFails(a.ID) {
+			err = errors.New(sdk.ProxyRefusedAuthNotWritten)
+			// The record is named too, as well as the routes that name it.
+			m.Refused = append(m.Refused, sdk.ProxyRefusedRoute{ID: a.ID, Field: "auth", Reason: sdk.ProxyRefusedAuthNotWritten})
+		}
+		if err != nil {
+			badAuth[a.ID] = clipText(err.Error())
+			continue
+		}
+		m.Auth[a.ID] = rec
+	}
+	authWritesDone()
 	seenKey := map[string]bool{}
 	exactHosts := map[string]bool{}
 	for _, rt := range t.Routes {
@@ -210,17 +253,23 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		if h != "" && (len(h) > 253 || !hostPattern.MatchString(h)) {
 			return nil, fmt.Errorf("route %s: host is not valid", rt.ID)
 		}
-		if !pathPattern.MatchString(rt.Path) || len(rt.Path) > 2048 {
+		// The root as nginx reads it: "" is "/" (the core itself sends "/"). A path
+		// that has text and no leading slash stays invalid.
+		rawPath := rt.Path
+		if rawPath == "" {
+			rawPath = "/"
+		}
+		if !pathPattern.MatchString(rawPath) || len(rawPath) > 2048 {
 			return nil, fmt.Errorf("route %s: path is not valid", rt.ID)
 		}
-		p := normPath(rt.Path)
+		p := normPath(rawPath)
 		if rt.ToDaemon != "" && !daemonKeys[rt.ToDaemon] {
 			return nil, fmt.Errorf("route %s: unknown to_daemon key", rt.ID)
 		}
 		if rt.ToDaemon != "" && len(rt.Backends) > 0 {
 			return nil, fmt.Errorf("route %s has backends and to_daemon", rt.ID)
 		}
-		if rt.MaxBodyBytes < 0 || rt.ResponseTimeoutSeconds < 0 || rt.ResponseTimeoutSeconds > 86400 {
+		if rt.MaxBodyBytes < 0 || rt.ResponseTimeoutSeconds < 0 || rt.ResponseTimeoutSeconds > pathrule.LongTimeout {
 			return nil, fmt.Errorf("route %s: a limit is out of range", rt.ID)
 		}
 		sec := byte('d')
@@ -250,7 +299,14 @@ func parse(t sdk.ProxyTable) (*model, error) {
 			MaxBody: rt.MaxBodyBytes, Sec: sec}
 		r.TimeoutMS = int64(rt.ResponseTimeoutSeconds) * 1000
 		if r.TimeoutMS == 0 {
-			r.TimeoutMS = 3600 * 1000 // the daemon decides: the longest
+			// The core sends 0 for the routes that go to the daemon (its API may
+			// answer slowly and streams: the long timeout stays there) and for a
+			// route it closed. A route to a service always has a value (the core's
+			// default is 60 s): without one it gets that default, never the long one.
+			r.TimeoutMS = defaultTimeoutMS
+			if rt.ToDaemon != "" {
+				r.TimeoutMS = pathrule.LongTimeout * 1000
+			}
 		}
 		seenAddr := map[string]bool{}
 		for _, b := range rt.Backends {
@@ -266,6 +322,20 @@ func parse(t sdk.ProxyTable) (*model, error) {
 			r.Backends = append(r.Backends, backend{Name: n, Addr: ap.String()})
 		}
 		rl, field, err := buildRules(rt, p, l)
+		// A wait of more than 300 s is the long timeout (the nginx tier above 300):
+		// only with max_requests of 1 to MaxLongInFlight, else the route is closed.
+		if err == nil && rt.ResponseTimeoutSeconds > maxPlainTimeoutSeconds &&
+			(rt.MaxRequests == nil || rt.MaxRequests.Requests < 1 || rt.MaxRequests.Requests > pathrule.MaxLongInFlight) {
+			field, err = "timeout", fmt.Errorf("a response timeout over %d seconds needs max_requests of 1 to %d", maxPlainTimeoutSeconds, pathrule.MaxLongInFlight)
+		}
+		if err == nil && rt.Auth != "" {
+			// A password is never answered on port 80 (the redirect is forced), and a
+			// route whose record is not here is closed.
+			r.AllowPlain = false
+			if _, ok := m.Auth[rt.Auth]; !ok {
+				field, err = "auth", errors.New(cmp.Or(badAuth[rt.Auth], "the auth record is missing"))
+			}
+		}
 		if err != nil {
 			// The rule does not fit this proxy: the route is installed closed
 			// (its key stays, it answers 503) and the rest of the table holds.

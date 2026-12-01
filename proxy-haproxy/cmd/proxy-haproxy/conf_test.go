@@ -121,7 +121,7 @@ func TestMaps(t *testing.T) {
 			t.Errorf("%s.map:\n%s\nwant:\n%s", name, got, want)
 		}
 	}
-	eq("hosts", "*.wild.example.com x\napp.example.com xrh\n")
+	eq("hosts", "*.wild.example.com x\napp.example.com xrht\n") // t: the host has TLS (a password is never asked on port 80 there)
 	eq("route80", "app.example.com/ r-1\napp.example.com/api/ r-api\n*.wild.example.com/ r-d\n")
 	eq("route443", "app.example.com/ r-1\napp.example.com/api/ r-api\n") // wild host has TLS off
 	eq("acme", "/.well-known/acme-challenge/ r-acme\n")
@@ -129,7 +129,8 @@ func TestMaps(t *testing.T) {
 	eq("daemon", "r-acme acme\nr-d server\n")
 	eq("sec", "r-1 d\nr-acme d\nr-api s\nr-d d\n")
 	eq("body", "r-1 1048576\nr-acme 0\nr-api 0\nr-d 0\n")
-	eq("timeout", "r-1 30000\nr-acme 3600000\nr-api 3600000\nr-d 3600000\n")
+	// a service route without a timeout gets the core's default of 60 s; the routes to the daemon keep the long one
+	eq("timeout", "r-1 30000\nr-acme 3600000\nr-api 60000\nr-d 3600000\n")
 	if got, want := f.CrtList, "/d/crt/sha256_aa.pem app.example.com\n"; got != want {
 		t.Errorf("crt.list %q want %q", got, want)
 	}

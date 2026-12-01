@@ -86,7 +86,60 @@ type ProxyTable struct {
 	// request of a visitor before it sets its own (lower case). A request
 	// with any header that starts with "podos-" is refused with 400.
 	StripHeaders []string `json:"strip_headers"`
+	// Auth are the auth records (passwords) that the routes name by id (round
+	// 15f-2, feature "password"). Only the records some sent route names are
+	// sent. A record holds a key and hashes, never a password: it is kept out of
+	// every log, error and refusal text.
+	Auth []ProxyAuthRecord `json:"auth,omitempty"`
 }
+
+// ProxyAuthRecord is one password on the wire (round 15f-2).
+type ProxyAuthRecord struct {
+	ID    string          `json:"id"` // "a-" and 16 lower-case hex digits
+	Realm string          `json:"realm"`
+	Key   string          `json:"key"`   // 64 lower-case hex digits
+	Users []ProxyAuthUser `json:"users"` // 0..16, sorted by name; 0: nobody gets in
+}
+
+// ProxyAuthUser is one user of a ProxyAuthRecord.
+type ProxyAuthUser struct {
+	Name string `json:"name"`
+	Hash string `json:"hash"` // 64 lower-case hex: HMAC-SHA256(key, name ":" password)
+}
+
+// ProxyRate is a route's rate on the wire. ID is the origin route's id, so
+// routes that inherit one rate share its counters.
+type ProxyRate struct {
+	ID         string `json:"id"`          // "r-" and 16 hex digits
+	Requests   int    `json:"requests"`    // 1..100000
+	PerSeconds int    `json:"per_seconds"` // 1 or 60
+}
+
+// ProxyInFlight is a route's limit of requests in flight on the wire; ID is
+// the origin route's id.
+type ProxyInFlight struct {
+	ID       string `json:"id"`
+	Requests int    `json:"requests"` // 1..10000
+}
+
+// ProxyCookies are the flags added to the answer's Set-Cookie lines.
+type ProxyCookies struct {
+	Secure   bool   `json:"secure,omitempty"`
+	HTTPOnly bool   `json:"http_only,omitempty"`
+	SameSite string `json:"same_site,omitempty"` // "", "lax", "strict", "none"
+}
+
+// ProxyReqHeaders are changes to the request headers: canonical names, each
+// list sorted by name.
+type ProxyReqHeaders struct {
+	Set    [][2]string `json:"set,omitempty"`
+	Remove []string    `json:"remove,omitempty"`
+}
+
+// ProxyRefusedAuthNotWritten is the Reason of a ProxyRefusedRoute for a route
+// closed because the plugin could not write the auth record it names (the
+// record is then deleted, so an old password never stays in force).
+const ProxyRefusedAuthNotWritten = "auth record not written"
 
 // Limits hold for every route.
 type ProxyLimits struct {
@@ -112,6 +165,10 @@ type ProxyHost struct {
 	// answer of its own after inheritance: the proxy then answers 400 to a
 	// path with an ambiguous spelling (protocol 0.3, feature "guard").
 	Guarded bool `json:"guarded,omitempty"`
+	// StripBasic is set when any route of the host has a password: a Basic
+	// Authorization is then removed toward the application on every route of
+	// the host (feature "password", round 15f-2).
+	StripBasic bool `json:"strip_basic,omitempty"`
 }
 
 // Route is one host and path prefix. It has Backends or ToDaemon, never both.
@@ -156,6 +213,24 @@ type ProxyRoute struct {
 	Allow    []string `json:"allow,omitempty"`
 	AllowSet bool     `json:"allow_set,omitempty"`
 	Deny     []string `json:"deny,omitempty"`
+
+	// Round 15f-2 (protocol 0.3, additive); each is sent only to a plugin that
+	// declared its feature.
+	//
+	// Auth is the id of an entry of ProxyTable.Auth: the route asks for a
+	// password (feature "password"). A route with Auth also gets the cache rule,
+	// and the core sends AllowPlainHTTP false whenever Auth is set.
+	Auth string `json:"auth,omitempty"`
+	// Rate and MaxRequests carry the origin route's id so that routes that
+	// inherit one limit share it (features "rate" and "max_requests").
+	Rate        *ProxyRate     `json:"rate,omitempty"`
+	MaxRequests *ProxyInFlight `json:"max_requests,omitempty"`
+	// Cookies are the flags added to the answer's Set-Cookie lines (feature
+	// "cookies"); RequestHeaders are the changes to the request (feature
+	// "request_headers"). ResponseTimeoutSeconds may be 3600 with the feature
+	// "long_timeout".
+	Cookies        *ProxyCookies    `json:"cookies,omitempty"`
+	RequestHeaders *ProxyReqHeaders `json:"request_headers,omitempty"`
 }
 
 // ProxyAnswer is a route's own answer: a refusal (Location empty, status 400
@@ -219,6 +294,12 @@ const (
 	FeatureResponseHeaders = "response_headers"
 	FeatureAddress         = "address"
 	FeatureGuard           = "guard"
+	FeaturePassword        = "password"
+	FeatureRate            = "rate"
+	FeatureMaxRequests     = "max_requests"
+	FeatureCookies         = "cookies"
+	FeatureRequestHeaders  = "request_headers"
+	FeatureLongTimeout     = "long_timeout"
 )
 
 // Status is the answer of the status hook.
@@ -233,6 +314,15 @@ type ProxyStatus struct {
 	Workers         int       `json:"workers"`
 	OldWorkers      int       `json:"old_workers"`
 	LastError       string    `json:"last_error"`
+
+	// Round 15f-2, all optional: the plugin's counters for the problems the
+	// core shows.
+	ReloadsLastHour    int      `json:"reloads_last_hour,omitempty"`    // restarts of the proxy's worker for a change of the limits; nginx 0
+	ZonesFull          []string `json:"zones_full,omitempty"`           // zones full, refused or evicted since the last status call: authfail, rate, busy (PROTOCOL 13.13), and the plugin's own names
+	Evictions          int64    `json:"evictions,omitempty"`            // counters evicted from a full table, where the proxy can count them, else 0: a core must not rely on it
+	CookieLinesRemoved int64    `json:"cookie_lines_removed,omitempty"` // lines removed for want of a parse, in total
+	CookieFilterFailed int64    `json:"cookie_filter_failed,omitempty"` // answers whose Set-Cookie were all removed
+	ScriptFailures     int64    `json:"script_failures,omitempty"`      // the fixed markers counted
 }
 
 // Certificate is the answer of the certificates call.

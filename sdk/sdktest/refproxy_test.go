@@ -37,6 +37,8 @@ type refSnap struct {
 	byHst map[string][]sdk.ProxyRoute // longest path first
 	certs map[string]*tls.Certificate
 	rr    map[string]*atomic.Uint32
+	auth  map[string]pathrule.AuthRecord
+	acc   map[string]string // route id -> access mode
 }
 
 type refProxy struct {
@@ -58,6 +60,7 @@ type refProxy struct {
 	lines    []sdk.ProxyLine
 	lastG    map[string]int
 	meter    *adapter.Meter // counts every request, like the adapter of the real plugins
+	x        refExtra
 }
 
 func newRefProxy(dir string) *refProxy {
@@ -78,8 +81,11 @@ type refInfo struct {
 	client string
 	rid    string
 	cands  []string
-	chosen string
-	limits sdk.ProxyLimits
+	// chosen is written by the transport's dial, which can still run when the
+	// handler has ended (the visitor left): under chosenMu.
+	chosenMu sync.Mutex
+	chosen   string
+	limits   sdk.ProxyLimits
 	// kill unblocks the read of the visitor's body when the backend breaks:
 	// Go would otherwise wait for the visitor before it reports the error.
 	kill func()
@@ -89,6 +95,13 @@ type refInfo struct {
 	reason   string
 	timer    *time.Timer
 	timedOut atomic.Bool
+	strip    bool // the host removes a Basic Authorization
+}
+
+func (i *refInfo) chosenAddr() string {
+	i.chosenMu.Lock()
+	defer i.chosenMu.Unlock()
+	return i.chosen
 }
 
 // applyRuleHeaders makes the changes of a rule: remove, then set, then add.
@@ -125,13 +138,23 @@ func (c *deadConn) Read(b []byte) (int, error) {
 
 func (p *refProxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
 	cl := sdk.ClientFrom(ctx)
-	split, err := adapter.SplitRules(t)
+	split, err := adapter.SplitRulesWith(t, pathrule.Features)
 	if err != nil {
 		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
 	}
+	if len(split.Table.Auth) > 0 && p.x.failing.CompareAndSwap(true, false) {
+		split.RefuseAuth(split.Table.Auth[0].ID) // the write of the first record fails
+	}
 	t = split.Table
 	s := &refSnap{table: t, hosts: map[string]sdk.ProxyHost{}, byHst: map[string][]sdk.ProxyRoute{},
-		certs: map[string]*tls.Certificate{}, rr: map[string]*atomic.Uint32{}}
+		certs: map[string]*tls.Certificate{}, rr: map[string]*atomic.Uint32{},
+		auth: map[string]pathrule.AuthRecord{}, acc: map[string]string{}}
+	for _, a := range t.Auth {
+		s.auth[a.ID] = adapter.AuthRecord(a)
+	}
+	for _, r := range t.Routes {
+		s.acc[r.ID] = r.Access
+	}
 	for _, h := range t.Hosts {
 		s.hosts[strings.ToLower(h.Host)] = h
 		if h.TLS != "on" {
@@ -194,6 +217,7 @@ func (p *refProxy) Status(ctx context.Context) (sdk.ProxyStatus, error) {
 	for _, r := range s.table.Routes {
 		st.Backends += len(r.Backends)
 	}
+	p.x.sc.Fill(&st)
 	return st, nil
 }
 
@@ -296,6 +320,10 @@ func (p *refProxy) handler(secure bool) http.Handler {
 			for _, n := range info.snap.table.StripHeaders {
 				out.Header.Del(n)
 			}
+			changeRequestHeaders(out.Header, info.route.RequestHeaders)
+			if info.route.Auth != "" || (info.strip && pathrule.HasBasic(out.Header.Get("Authorization"))) {
+				out.Header.Del("Authorization")
+			}
 			for k := range out.Header {
 				if strings.Contains(k, "_") || strings.HasPrefix(strings.ToLower(k), "podos-") {
 					delete(out.Header, k)
@@ -320,6 +348,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				info.timer.Stop() // the timeout is for the response's headers
 			}
 			applyRuleHeaders(resp.Header, info.route.ResponseHeaders)
+			p.answerFilters(resp.Header, &info.route)
 			addSecurityHeaders(resp.Header, info)
 			return nil
 		},
@@ -368,6 +397,12 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}
+		}
+		// more than one Authorization line is 400 on every host (13.13): which
+		// line the application reads is not for the proxy to guess
+		if len(r.Header.Values("Authorization")) > 1 {
+			p.refuseUnrouted(w, http.StatusBadRequest, "bad request", start)
+			return
 		}
 		if up := r.Header.Values("Upgrade"); len(up) > 0 && (len(up) != 1 || !strings.EqualFold(strings.TrimSpace(up[0]), "websocket")) {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -421,7 +456,9 @@ func (p *refProxy) handler(secure bool) http.Handler {
 			p.countUnrouted(w, r, start)
 			return
 		}
-		if !secure && h.RedirectHTTPS && !route.PlainOnly && !route.AllowPlainHTTP {
+		// a route with a password on a host with TLS never answers its 401 on
+		// port 80: 308 whatever the host's redirect flag says (13.13)
+		if !secure && ((h.RedirectHTTPS && !route.PlainOnly && !route.AllowPlainHTTP) || (h.TLS == "on" && route.Auth != "")) {
 			target := "https://" + host
 			if _, port, _ := net.SplitHostPort(p.httpsLn); port != "" && port != "443" {
 				target += ":" + port
@@ -434,11 +471,16 @@ func (p *refProxy) handler(secure bool) http.Handler {
 			return
 		}
 		if h.Guarded && pathrule.Ambiguous(rawPath) {
-			p.refuseUnrouted(w, http.StatusBadRequest, "bad request", start) // no route id, counted as unrouted
+			// the 400 of the guard has the id of the route the cleaned path chose
+			p.refuseWith(w, r, route, start, http.StatusBadRequest, sdk.ReasonBadRequest, "bad request", nil, "req-"+strconv.FormatUint(rid.Add(1), 36))
 			return
 		}
 		refuse := func(status int, reason string, body string) {
-			http.Error(w, body, status)
+			h := w.Header()
+			h.Set("Content-Type", "text/plain; charset=utf-8")
+			h.Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 			p.addLine(sdk.ProxyLine{ID: route.ID, Time: start.UTC(), Method: r.Method, Host: host, Path: r.URL.Path, Status: status, Reason: reason,
 				DurationMS: time.Since(start).Milliseconds(), Client: hostOnlyAddr(r.RemoteAddr), RequestID: "req-" + strconv.FormatUint(rid.Add(1), 36)})
 		}
@@ -450,6 +492,9 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				refuse(http.StatusForbidden, sdk.ReasonAddress, "403 Forbidden")
 				return
 			}
+		}
+		if p.guard(w, r, route, snap, start, "req-"+strconv.FormatUint(rid.Add(1), 36)) {
+			return
 		}
 		if r.ContentLength > route.MaxBodyBytes {
 			refuse(http.StatusRequestEntityTooLarge, sdk.ReasonBodyTooLarge, "request body too large")
@@ -471,6 +516,13 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				DurationMS: time.Since(start).Milliseconds(), Client: hostOnlyAddr(r.RemoteAddr), RequestID: "req-" + strconv.FormatUint(rid.Add(1), 36)})
 			return
 		}
+		if mx := route.MaxRequests; mx != nil {
+			if p.x.lost.Load() || !p.x.acquire(mx.ID, mx.Requests) {
+				p.refuseWith(w, r, route, start, 503, sdk.ReasonBusy, "service busy", nil, "req-"+strconv.FormatUint(rid.Add(1), 36))
+				return
+			}
+			defer p.x.release(mx.ID)
+		}
 		// NopCloser: the transport closes the body when a backend fails, and
 		// Go's server would then wait for the rest of the visitor's body.
 		r.Body = io.NopCloser(http.MaxBytesReader(w, r.Body, route.MaxBodyBytes))
@@ -478,7 +530,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 		g.Add(1)
 		defer g.Add(-1)
 
-		info := &refInfo{route: *route, snap: snap, secure: secure, rid: "req-" + strconv.FormatUint(rid.Add(1), 36), limits: p.limits}
+		info := &refInfo{route: *route, snap: snap, secure: secure, rid: "req-" + strconv.FormatUint(rid.Add(1), 36), limits: p.limits, strip: h.StripBasic}
 		info.client, _, _ = net.SplitHostPort(r.RemoteAddr)
 		rec := &refRecorder{ResponseWriter: w}
 		rc := http.NewResponseController(w)
@@ -519,7 +571,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 		p.addLine(sdk.ProxyLine{
 			ID: route.ID, Time: start.UTC(), Method: r.Method, Host: host, Path: r.URL.Path, Status: rec.status,
 			DurationMS: time.Since(start).Milliseconds(), BytesIn: in, BytesOut: rec.bytes, Client: info.client,
-			Backend: info.chosen, RequestID: info.rid, Reason: info.reason,
+			Backend: info.chosenAddr(), RequestID: info.rid, Reason: info.reason,
 		})
 	})
 }
@@ -533,7 +585,9 @@ func (p *refProxy) dial(ctx context.Context, network, _ string) (net.Conn, error
 		d := net.Dialer{Timeout: time.Duration(info.limits.DialTimeoutSeconds) * time.Second}
 		c, err := d.DialContext(ctx, network, addr)
 		if err == nil {
+			info.chosenMu.Lock()
 			info.chosen = addr
+			info.chosenMu.Unlock()
 			return &deadConn{Conn: c, kill: info.kill}, nil
 		}
 		last = err
@@ -576,7 +630,7 @@ func addSecurityHeaders(h http.Header, info *refInfo) {
 // addLine counts the request and keeps the line when the Meter lets it pass.
 func (p *refProxy) addLine(l sdk.ProxyLine) {
 	if !p.meter.Observe(adapter.Prefix{ID: l.ID, Status: l.Status, Duration: time.Duration(l.DurationMS) * time.Millisecond,
-		BytesIn: l.BytesIn, BytesOut: l.BytesOut, Backend: l.Backend}) {
+		BytesIn: l.BytesIn, BytesOut: l.BytesOut, Backend: l.Backend, Reason: l.Reason}) {
 		return
 	}
 	p.linesMu.Lock()
@@ -645,8 +699,13 @@ func refTarget(skip map[string]string) ProxyTarget {
 		Manifest: Manifest{Name: "refproxy", Version: "0.0.1", Protocols: []string{sdk.ProxyProtocol},
 			ExtensionPoints: []string{sdk.ExtProxy}, Capabilities: []string{sdk.CapProxy}, Features: pathrule.Features},
 		Skip: skip,
+		Control: func(dir string) ProxyTestControl {
+			p, _ := refProxies.Load(dir)
+			return refCtl{p.(*refProxy)}
+		},
 		Start: func(t testing.TB, dir string) func() {
 			p := newRefProxy(dir)
+			refProxies.Store(dir, p)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() {

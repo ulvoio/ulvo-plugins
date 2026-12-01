@@ -35,7 +35,7 @@ const luaCacheBytes = 262144
 // luaMaxMemMiB is tune.lua.maxmem. See TestLuaMemoryAtTheCaps for the numbers.
 const luaMaxMemMiB = 4
 
-var podosLua = strings.Replace(podosLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1)
+var podosLua = strings.Replace(podosLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(podosLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + testLuaExtra // lua2.go: round 15f-2
 
 const podosLuaSrc = `local CACHE_BYTES = @CACHE_BYTES@
 
@@ -160,7 +160,7 @@ core.register_action("podos_gate", { "http-req" }, function(txn)
   local r = txn:reply()
   r:set_status(403, "Forbidden")
   r:add_header("Content-Type", "text/plain")
-  r:set_body("403 Forbidden\n")
+  r:set_body("403 Forbidden")
   txn:done(r)
 end)
 
@@ -172,7 +172,7 @@ core.register_action("podos_answer", { "http-req" }, function(txn)
   local body = ""
   local rule_named = {}
   if a.loc == "" then
-    body = a.status .. " " .. a.phrase .. "\n"
+    body = a.status .. " " .. a.phrase
   else
     local loc = a.loc
     if a.keep then

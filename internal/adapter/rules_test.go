@@ -32,7 +32,68 @@ func routeOf(id string, f pathrule.Fields) sdk.ProxyRoute {
 	if h := f.ResponseHeaders; h != nil {
 		r.ResponseHeaders = &sdk.ProxyHeaders{Set: h.Set, Add: h.Add, Remove: h.Remove}
 	}
+	r.Auth = f.Auth
+	if x := f.Rate; x != nil {
+		r.Rate = &sdk.ProxyRate{ID: x.ID, Requests: x.Requests, PerSeconds: x.PerSeconds}
+	}
+	if x := f.MaxRequests; x != nil {
+		r.MaxRequests = &sdk.ProxyInFlight{ID: x.ID, Requests: x.Requests}
+	}
+	if x := f.Cookies; x != nil {
+		r.Cookies = &sdk.ProxyCookies{Secure: x.Secure, HTTPOnly: x.HTTPOnly, SameSite: x.SameSite}
+	}
+	if x := f.RequestHeaders; x != nil {
+		r.RequestHeaders = &sdk.ProxyReqHeaders{Set: x.Set, Remove: x.Remove}
+	}
 	return r
+}
+
+// Round 15f-2 vectors that name an auth record or a timeout are checked on
+// the table (CheckAuth, CheckLongTimeout), which the sdk track builds.
+func tableLevel(auth *pathrule.AuthRecord, timeout int) bool { return auth != nil || timeout != 0 }
+
+// A route that names an auth record needs the record in the table.
+func namesRecord(f pathrule.Fields) bool { return f.Auth != "" }
+
+// A route with a round 15f-2 field of a feature that is not declared is
+// closed, with that field named; with the feature declared it stays open.
+func TestSplitRulesClosesUndeclaredFeatures(t *testing.T) {
+	cases := map[string]struct {
+		fields  pathrule.Fields
+		timeout int
+		field   string
+		feature string
+	}{
+		"auth":            {pathrule.Fields{Auth: "a-0123456789abcdef"}, 0, "auth", sdk.FeaturePassword},
+		"rate":            {pathrule.Fields{Rate: &pathrule.RateLimit{ID: "r-0123456789abcdef", Requests: 5, PerSeconds: 60}}, 0, "rate", sdk.FeatureRate},
+		"max_requests":    {pathrule.Fields{MaxRequests: &pathrule.InFlight{ID: "r-0123456789abcdef", Requests: 5}}, 0, "max_requests", sdk.FeatureMaxRequests},
+		"cookies":         {pathrule.Fields{Cookies: &pathrule.Cookies{Secure: true}}, 0, "cookies", sdk.FeatureCookies},
+		"request_headers": {pathrule.Fields{RequestHeaders: &pathrule.WireReqHeaders{Remove: []string{"Cookie"}}}, 0, "request_headers", sdk.FeatureRequestHeaders},
+		"timeout":         {pathrule.Fields{MaxRequests: &pathrule.InFlight{ID: "r-0123456789abcdef", Requests: 5}}, 3600, "max_requests", sdk.FeatureLongTimeout},
+	}
+	for name, c := range cases {
+		r := routeOf("x-"+name, c.fields)
+		r.ResponseTimeoutSeconds = c.timeout
+		in := sdk.ProxyTable{Routes: []sdk.ProxyRoute{r}}
+		if c.fields.Auth != "" {
+			in.Auth = []sdk.ProxyAuthRecord{{ID: c.fields.Auth, Realm: "Private", Key: strings.Repeat("00", 32), Users: []sdk.ProxyAuthUser{}}}
+		}
+		got, err := SplitRules(in)
+		if err != nil || len(got.Refused) != 1 || got.Refused[0].Field != c.field || got.Refused[0].Reason != ReasonFeatureNotDeclared {
+			t.Errorf("%s: undeclared: %+v %v", name, got.Refused, err)
+			continue
+		}
+		cr := got.Table.Routes[0]
+		if len(cr.Backends) != 0 || HasRuleFields(cr) || cr.Backends == nil || got.RuleRoutes != 0 {
+			t.Errorf("%s: the route is not closed: %+v", name, cr)
+		}
+		if got, _ := SplitRulesWith(in, []string{sdk.FeatureExact, "other"}); len(got.Refused) != 1 {
+			t.Errorf("%s: another feature opened it", name)
+		}
+		if got, _ := SplitRulesWith(in, []string{c.feature, sdk.FeatureMaxRequests}); len(got.Refused) != 0 || len(got.Table.Routes[0].Backends) != 1 {
+			t.Errorf("%s: declared: %+v", name, got.Refused)
+		}
+	}
 }
 
 // Every accept vector stays open, every refuse vector is closed and named
@@ -43,6 +104,9 @@ func TestSplitRulesVectors(t *testing.T) {
 	wantRefuse := map[string]pathrule.RefuseVector{}
 	loaded := 0
 	for i, a := range v.Accept {
+		if tableLevel(a.Auth, a.Timeout) || namesRecord(a.Fields) {
+			continue
+		}
 		r := routeOf("a"+itoa(i), a.Fields)
 		routes = append(routes, r)
 		if HasRuleFields(r) {
@@ -50,12 +114,15 @@ func TestSplitRulesVectors(t *testing.T) {
 		}
 	}
 	for i, r := range v.Refuse {
+		if tableLevel(r.Auth, r.Timeout) || namesRecord(r.Fields) {
+			continue
+		}
 		id := "x" + itoa(i)
 		routes = append(routes, routeOf(id, r.Fields))
 		wantRefuse[id] = r
 	}
 	in := sdk.ProxyTable{Routes: routes}
-	got, err := SplitRules(in)
+	got, err := SplitRulesWith(in, pathrule.Features)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +151,7 @@ func TestSplitRulesVectors(t *testing.T) {
 	}
 	for i, r := range got.Table.Routes {
 		if _, refused := wantRefuse[r.ID]; refused {
-			if len(r.Backends) != 0 || r.ToDaemon != "" || HasRuleFields(sdk.ProxyRoute{Rewrite: r.Rewrite, Answer: r.Answer, ResponseHeaders: r.ResponseHeaders, AllowSet: r.AllowSet, Allow: r.Allow, Deny: r.Deny, NoDefaultHeaders: r.NoDefaultHeaders}) {
+			if len(r.Backends) != 0 || r.ToDaemon != "" || HasRuleFields(sdk.ProxyRoute{Rewrite: r.Rewrite, Answer: r.Answer, ResponseHeaders: r.ResponseHeaders, AllowSet: r.AllowSet, Allow: r.Allow, Deny: r.Deny, NoDefaultHeaders: r.NoDefaultHeaders, Auth: r.Auth, Rate: r.Rate, MaxRequests: r.MaxRequests, Cookies: r.Cookies, RequestHeaders: r.RequestHeaders}) {
 				t.Errorf("closed route %s still has backends or rule fields: %+v", r.ID, r)
 			}
 			if r.Exact != in.Routes[i].Exact || r.Path != in.Routes[i].Path || r.Host != in.Routes[i].Host {

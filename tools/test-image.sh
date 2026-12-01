@@ -64,3 +64,37 @@ done
 ran=$(grep -Ec '^ *--- PASS: .*(Conformance|Hardening)' "${out}/log" || true)
 echo "test-image: ${ran} Conformance/Hardening test(s) passed on ${arch}"
 [ "${ran}" -gt 0 ] || { echo "test-image: none ran" >&2; exit 1; }
+
+# The fault cases (a failed auth write, lost counters, a throwing script) need
+# the hooks of a test build; the image's adapter is a product build and has
+# none, so above they skipped. They run here ONCE, against an adapter built
+# with -tags podostest and started in the same container with the same proxy
+# binary of the image. Each must pass, not skip: a plugin that lost its hooks
+# fails here. The image itself is never built with the tag (the test
+# TestHardeningNoFaultHooksInTheImage, run above, reads the adapter's build
+# information).
+hooks=${dir}-hooks
+CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -tags podostest -o "${out}/${hooks}" "./${dir}/cmd/${dir}"
+faults='rules2_auth_write_fails rules2_in_flight_lost rules2_script_failure_closes rules2_secrets_never_logged'
+pattern=$(printf '%s' "${faults}" | tr ' ' '|')
+: > "${out}/log2"
+for pkg in ${pkgs}; do
+  name=$(printf '%s' "${pkg}" | tr '/.' '__')
+  rel=${pkg#"${module}"/}
+  echo "== ${pkg} (${arch}): the fault cases against a test build"
+  docker run --rm --platform "linux/${arch}" \
+    --read-only --tmpfs /tmp:rw,mode=1777 --cap-drop ALL \
+    --security-opt no-new-privileges --network none \
+    --pids-limit 512 --memory 1g \
+    -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
+    -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=/t/${hooks}" -e PODOS_EXPECT_HOOKS=1 \
+    --entrypoint "/t/${name}.test" "${image}" \
+    -test.run "Conformance/rules2/(${pattern})\$|HardeningNoFaultHooks" -test.v -test.count=1 -test.timeout 10m > "${out}/one.log" 2>&1 || status=1
+  cat "${out}/one.log"
+  cat "${out}/one.log" >> "${out}/log2"
+done
+[ "${status:-0}" -eq 0 ] || { echo "test-image: a fault case failed" >&2; exit 1; }
+for c in ${faults}; do
+  grep -Eq "^ *--- PASS: .*/${c} " "${out}/log2" || { echo "test-image: the fault case ${c} did not pass (skipped or missing)" >&2; exit 1; }
+done
+echo "test-image: the fault cases passed on ${arch}"

@@ -41,6 +41,11 @@ func env(k, def string) string {
 func main() {
 	// The adapter has a budget of a few MiB: collect early.
 	debug.SetGCPercent(25)
+	// No core file from the adapter or from HAProxy (it inherits the limit): the
+	// script's memory holds password keys, hashes and Authorization values.
+	if err := adapter.NoCoreDumps(); err != nil {
+		fmt.Fprintln(os.Stderr, "plugin: cannot set RLIMIT_CORE to 0:", err)
+	}
 	dir := env("PODOS_PROXY_DIR", "/run/podos-proxy")
 	p, err := newProxy(dir, env("PODOS_PROXY_BIN", "/usr/local/sbin/haproxy"))
 	if err != nil {
@@ -85,6 +90,13 @@ type proxy struct {
 	leaveBe    map[string]bool // IDs of routes that left while a server was leaving: the backend waits (S6)
 	leaveTimer *time.Timer
 	leaveGen   uint64
+
+	// round 15f-2 (status.go)
+	reloads reloadLog
+	luaBase luaStats // the Lua counters of the processes before the current one
+	luaSeen luaStats // the last reading of the current process
+	luaMu   sync.Mutex
+	zones   zoneLog // the requests a stick table had no entry for
 }
 
 // startFilter turns the early line of a routed request (`http-request do-log`,
@@ -145,7 +157,7 @@ func newProxy(dir, bin string) (*proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.rep = adapter.NewReporter(p.log, p.rc.inflight, func() *sdk.Client {
+	p.rep = adapter.NewReporter(p.log, p.gauges, func() *sdk.Client {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return p.cli
@@ -243,7 +255,7 @@ func (p *proxy) cleanStalePEMs() {
 func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, error) {
 	// A route whose rule field is refused is installed closed and named in the
 	// answer; any other bad value refuses the whole table.
-	split, err := adapter.SplitRules(t)
+	split, err := adapter.SplitRulesWith(t, features)
 	if err != nil {
 		return sdk.ProxyApplied{}, sdk.Errorf(sdk.CodeInvalid, "%v", err)
 	}
@@ -395,6 +407,7 @@ func (p *proxy) startFromFiles() error {
 func (p *proxy) reload() error {
 	old := p.h.current()
 	p.own.fold() // the old process's counts reach the base before the new one starts at zero
+	p.noteReload()
 	c, err := p.h.begin(p.l.cfg(), old)
 	if err == nil {
 		err = p.waitReady(c)
@@ -484,6 +497,8 @@ func (p *proxy) Status(ctx context.Context) (sdk.ProxyStatus, error) {
 	p.h.mu.Lock()
 	since := p.h.since
 	p.h.mu.Unlock()
-	return sdk.ProxyStatus{Running: w == 1, Software: "haproxy", SoftwareVersion: p.h.version, Generation: p.gen,
-		Since: since, Routes: p.routes, Backends: p.backend, Workers: w, OldWorkers: o, LastError: p.lastErr}, nil
+	st := sdk.ProxyStatus{Running: w == 1, Software: "haproxy", SoftwareVersion: p.h.version, Generation: p.gen,
+		Since: since, Routes: p.routes, Backends: p.backend, Workers: w, OldWorkers: o, LastError: p.lastErr}
+	p.limitStatus(&st)
+	return st, nil
 }

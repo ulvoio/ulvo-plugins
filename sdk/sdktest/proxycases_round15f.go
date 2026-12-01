@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +35,9 @@ import (
 // A case needs the features its vectors use: a plugin whose hello lacks one
 // skips that case with the name of the feature (rules_features_hello fails
 // first, so a plugin that declares nothing does not pass by skipping).
+
+// features15f1 is how many of pathrule.Features (the first ones) are round 15f-1's.
+const features15f1 = 6
 
 //go:embed testdata/rules15f.json
 var rules15fJSON []byte
@@ -102,15 +106,26 @@ func caseRulesFeaturesHello(t *testing.T, f *pfx) {
 		t.Errorf("hello protocols %v, want [0.3]", h.Protocols)
 	}
 	got := slices.Clone(h.Features)
-	want := slices.Clone(pathrule.Features)
 	sort.Strings(got)
-	sort.Strings(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("hello features %v, want every one of %v, each once (sdk.Plugin.Features)", h.Features, pathrule.Features)
+	// The features of round 15f-1 are all required; the six of round 15f-2 are
+	// rules2_features_hello's, because a plugin whose trial failed does not
+	// declare its feature.
+	for _, w := range pathrule.Features[:features15f1] {
+		if !slices.Contains(got, w) {
+			t.Errorf("hello features %v lack %q (sdk.Plugin.Features)", h.Features, w)
+		}
+	}
+	if len(slices.Compact(slices.Clone(got))) != len(got) {
+		t.Errorf("hello features %v name a feature twice", h.Features)
+	}
+	for _, g := range got {
+		if !slices.Contains(pathrule.Features, g) {
+			t.Errorf("hello feature %q is not one of pathrule.Features", g)
+		}
 	}
 	m := slices.Clone(f.core.opts.Manifest.Features)
 	sort.Strings(m)
-	if !slices.Equal(m, want) {
+	if !slices.Equal(m, got) {
 		t.Errorf("the manifest's [proxy] features are %v, the hello's are %v: they must be the same names (set ProxyTarget.Manifest.Features from podos-plugin.toml)", f.core.opts.Manifest.Features, h.Features)
 	}
 
@@ -138,6 +153,19 @@ type ruleVec struct {
 	Min     time.Duration // the answer may not come sooner than this (a timeout)
 	Max     time.Duration // nor later than this
 	Skip    []string      // names of ProxyTarget.Skip that skip this request ("rules_limits/chunked_body")
+	// With Repeat, the earlier requests that reached backend PriorBackend
+	// (PriorHits of them); the last request's want is checked as usual.
+	PriorBackend string
+	PriorHits    int
+	// AlignPer (seconds) and AlignRoom: before the vector's requests the runner
+	// waits for the start of the next counter window of that length when less
+	// than AlignRoom of the current one is left, so a counter's window border
+	// does not fall inside the vector (the wait is logged).
+	AlignPer  int
+	AlignRoom time.Duration
+	// After is called with the last answer: a check the want cannot say
+	// (a Retry-After in a range, a body text).
+	After func(t *testing.T, resp *http.Response, body []byte)
 	// Loose: the backend may have been reached (it got the head of a request
 	// whose body was cut, or the answer was cut by a timeout); only the status,
 	// the reason and the headers are compared.
@@ -151,6 +179,10 @@ type ruleBackends struct {
 	m  map[string]*backend
 	// seen is what each backend got, by letter.
 	seen map[string][]ruleSeen
+	// reply are answer headers a backend adds to every answer and hold a delay
+	// before it answers, by letter (round 15f-2: set for one request or case).
+	reply map[string]http.Header
+	hold  map[string]time.Duration
 }
 
 type ruleSeen struct {
@@ -160,7 +192,7 @@ type ruleSeen struct {
 }
 
 func newRuleBackends(t *testing.T) *ruleBackends {
-	return &ruleBackends{t: t, m: map[string]*backend{}, seen: map[string][]ruleSeen{}}
+	return &ruleBackends{t: t, m: map[string]*backend{}, seen: map[string][]ruleSeen{}, reply: map[string]http.Header{}, hold: map[string]time.Duration{}}
 }
 
 // get starts the backend of a letter. It answers 200 with the letter as body;
@@ -174,10 +206,31 @@ func (b *ruleBackends) get(letter string) *backend {
 		return x
 	}
 	x := newBackend(b.t, letter, func(w http.ResponseWriter, r *http.Request) {
+		// The request is recorded when it arrives, and its body size when the body
+		// has been read: a request the proxy cut short (a chunked body over the
+		// limit) is read to its end only after the proxy has answered, and a record
+		// made then fell into the count of the next request (a flake of
+		// limits/chunked_within/80 on the reference proxy).
+		b.mu.Lock()
+		at := len(b.seen[letter])
+		b.seen[letter] = append(b.seen[letter], ruleSeen{URI: r.RequestURI, Header: r.Header.Clone()})
+		b.mu.Unlock()
 		n, _ := io.Copy(io.Discard, r.Body)
 		b.mu.Lock()
-		b.seen[letter] = append(b.seen[letter], ruleSeen{URI: r.RequestURI, Header: r.Header.Clone(), Body: n})
+		b.seen[letter][at].Body = n
+		reply, hold := b.reply[letter], b.hold[letter]
 		b.mu.Unlock()
+		for k, vs := range reply {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		if hold > 0 {
+			select {
+			case <-time.After(hold):
+			case <-r.Context().Done():
+			}
+		}
 		for k, v := range r.Header {
 			if name, ok := strings.CutPrefix(k, "X-Reply-"); ok {
 				for _, x := range v {
@@ -241,6 +294,7 @@ type rulesRun struct {
 	bk      *ruleBackends
 	tables  map[string]ruleTable
 	current string
+	tbl     sdk.ProxyTable // the table in force (guardRoute)
 	// lines expected per route id, in the order of the requests
 	expect map[string][]expectLine
 	// requests without a route that were answered as the vectors say, by class
@@ -254,6 +308,7 @@ type rulesRun struct {
 type expectLine struct {
 	name, reason string
 	status       int
+	anyReason    bool // the earlier requests of a repeat: only the status is known
 }
 
 // vectorCase is the case of a vector group: the file's requests of the group
@@ -321,6 +376,10 @@ func fileTable(vt pathrule.VectorTable) ruleTable {
 				ph = f.tlsHost(h.Host, false, false)
 			}
 			ph.Guarded = h.Guarded
+			ph.StripBasic = h.StripBasic
+			// A host with a password redirects port 80 to HTTPS, as the core's
+			// encode makes it (AllowPlainHTTP is forced off on a password route).
+			ph.RedirectHTTPS = h.StripBasic && h.TLS != "off"
 			hosts = append(hosts, ph)
 		}
 		var routes []sdk.ProxyRoute
@@ -336,7 +395,15 @@ func fileTable(vt pathrule.VectorTable) ruleTable {
 			setFields(&r, vr.Fields)
 			routes = append(routes, r)
 		}
-		return f.table(hosts, routes...)
+		tbl := f.table(hosts, routes...)
+		for _, a := range vt.Auth {
+			ar := sdk.ProxyAuthRecord{ID: a.ID, Realm: a.Realm, Key: a.Key, Users: []sdk.ProxyAuthUser{}}
+			for _, u := range a.Users {
+				ar.Users = append(ar.Users, sdk.ProxyAuthUser{Name: u.Name, Hash: u.Hash})
+			}
+			tbl.Auth = append(tbl.Auth, ar)
+		}
+		return tbl
 	}
 }
 
@@ -365,6 +432,19 @@ func setFields(r *sdk.ProxyRoute, f pathrule.Fields) {
 	if h := f.ResponseHeaders; h != nil {
 		r.ResponseHeaders = &sdk.ProxyHeaders{Set: h.Set, Add: h.Add, Remove: h.Remove}
 	}
+	r.Auth = f.Auth
+	if x := f.Rate; x != nil {
+		r.Rate = &sdk.ProxyRate{ID: x.ID, Requests: x.Requests, PerSeconds: x.PerSeconds}
+	}
+	if x := f.MaxRequests; x != nil {
+		r.MaxRequests = &sdk.ProxyInFlight{ID: x.ID, Requests: x.Requests}
+	}
+	if x := f.Cookies; x != nil {
+		r.Cookies = &sdk.ProxyCookies{Secure: x.Secure, HTTPOnly: x.HTTPOnly, SameSite: x.SameSite}
+	}
+	if x := f.RequestHeaders; x != nil {
+		r.RequestHeaders = &sdk.ProxyReqHeaders{Set: x.Set, Remove: x.Remove}
+	}
 }
 
 func (rr *rulesRun) apply(name string) {
@@ -377,6 +457,7 @@ func (rr *rulesRun) apply(name string) {
 		rr.t.Fatalf("no table %q", name)
 	}
 	tbl := build(rr.f, rr.bk)
+	rr.tbl = tbl
 	for _, r := range tbl.Routes {
 		if ps := pathrule.CheckFields(adapter.Fields(r)); len(ps) > 0 {
 			rr.t.Fatalf("sdktest: table %s: route %s holds a rule the shared check refuses: %v", name, r.ID, ps)
@@ -416,9 +497,12 @@ func (rr *rulesRun) dial(q ruleVec) (net.Conn, error) {
 	if q.Scheme == "https" {
 		addr = c.HTTPSAddr()
 	}
-	if q.Peer == "::1" {
+	if pa := q.PeerAddr(); pa.Is6() && !pa.Is4In6() {
 		if !c.HasIPv6() {
 			return nil, errNoIPv6
+		}
+		if err := ensurePeerRoute(pa); err != nil {
+			return nil, err
 		}
 		addr = c.HTTPAddr6()
 		if q.Scheme == "https" {
@@ -434,14 +518,29 @@ func (rr *rulesRun) dial(q ruleVec) (net.Conn, error) {
 
 func (rr *rulesRun) runOne(t *testing.T, q ruleVec) {
 	t.Helper()
+	rr.align(q)
 	before := map[string]int{}
 	for _, l := range rr.bk.letters() {
 		before[l] = rr.bk.count(l)
 	}
 	daemonBefore := rr.f.daemon.count()
+	if q.Concurrent > 0 || q.Abort != "" {
+		t.Fatalf("%s: concurrent and abort run as Go cases (proxycases_round15f2.go), not as vector requests", q.Name)
+	}
+	rr.setBackendHeaders(q)
 	started := time.Now()
 	resp, body, err := rr.exchange(t, q)
 	elapsed := time.Since(started)
+	// repeat: the earlier answers are not compared (their lines are expected
+	// as they came: the status of each, any reason); the last one is.
+	for i := 1; err == nil && i < q.Repeat; i++ {
+		if w := q.Want; w.Route != "" {
+			rr.expect[w.Route] = append(rr.expect[w.Route], expectLine{name: q.Name, status: resp.StatusCode, anyReason: true})
+		}
+		resp, body, err = rr.exchange(t, q)
+		elapsed = time.Since(started)
+	}
+	rr.clearBackendHeaders(q)
 	if err != nil {
 		if errors.Is(err, errPeerUnusable) {
 			t.Skip(err.Error())
@@ -449,6 +548,18 @@ func (rr *rulesRun) runOne(t *testing.T, q ruleVec) {
 		t.Fatalf("%s: %v", q.Name, err)
 	}
 	w := q.Want
+	// The 400 of the guard has the id of the route the cleaned path chose and
+	// the reason bad_request (13.12): a vector that says 400 and no route, on a
+	// guarded host whose path the guard refuses, is that request.
+	if w.Status == 400 && w.Route == "" {
+		if id := rr.guardRoute(q); id != "" {
+			w.Route, w.Reason = id, sdk.ReasonBadRequest
+		}
+	}
+	// the 403 of an address rule has a fixed body (13.12), like 401 and 429
+	if w.Status == 403 && w.Reason == sdk.ReasonAddress && q.Method != "HEAD" && string(body) != "403 Forbidden" {
+		t.Errorf("%s: the 403 of an address rule has the body %q, want %q", q.Name, clipBody(body), "403 Forbidden")
+	}
 	if q.Min > 0 && elapsed < q.Min {
 		t.Errorf("%s: answered after %s, want at least %s (the route's timeout)", q.Name, elapsed.Round(time.Millisecond), q.Min)
 	}
@@ -477,25 +588,35 @@ func (rr *rulesRun) runOne(t *testing.T, q ruleVec) {
 			break
 		}
 		n := rr.bk.count(l) - before[l]
-		switch {
-		case l == w.Backend && n != 1:
-			t.Errorf("%s: backend %s reached %d times, want once", q.Name, l, n)
-		case l != w.Backend && n != 0:
-			t.Errorf("%s: backend %s was reached (%q), want backend %q", q.Name, l, rr.bk.last(l).URI, w.Backend)
+		wantN := 0
+		if l == w.Backend {
+			wantN = 1
+		}
+		if l == q.PriorBackend {
+			wantN += q.PriorHits // the earlier requests of a repeat that reached it
+		}
+		if n != wantN {
+			t.Errorf("%s: backend %s reached %d times (last %q), want %d (backend %q)", q.Name, l, n, rr.bk.last(l).URI, wantN, w.Backend)
 		}
 	}
 	if w.Backend != "" && w.Backend != "daemon" && !q.Loose {
-		if rr.bk.count(w.Backend) == before[w.Backend]+1 {
-			if got := rr.bk.last(w.Backend).URI; got != w.Upstream {
-				t.Errorf("%s: backend %s saw the request URI %q, want %q", q.Name, w.Backend, got, w.Upstream)
+		if rr.bk.count(w.Backend) > before[w.Backend] {
+			last := rr.bk.last(w.Backend)
+			if last.URI != w.Upstream {
+				t.Errorf("%s: backend %s saw the request URI %q, want %q", q.Name, w.Backend, last.URI, w.Upstream)
 			}
+			checkUpstreamHeaders(t, q.Name, last.Header, w)
 		}
+	}
+	checkSetCookie(t, q.Name, resp.Header, w)
+	if q.After != nil {
+		q.After(t, resp, body)
 	}
 	if d := rr.f.daemon.count() - daemonBefore; (w.Backend == "daemon") != (d > 0) || d > 1 {
 		t.Errorf("%s: the daemon backend got %d requests (want one if and only if backend is daemon)", q.Name, d)
 	}
 	if w.Route != "" && !t.Failed() {
-		rr.expect[w.Route] = append(rr.expect[w.Route], expectLine{q.Name, w.Reason, w.Status})
+		rr.expect[w.Route] = append(rr.expect[w.Route], expectLine{name: q.Name, reason: countedReason(q, w), status: w.Status})
 	}
 	// Only the 4xx are asserted: a vector's empty route also stands for the
 	// daemon's routes (ACME) and the proxies differ on what they count for the
@@ -561,6 +682,11 @@ func clipBody(b []byte) string {
 func checkLocation(t *testing.T, q ruleVec, got string) {
 	t.Helper()
 	want := q.Want.Location
+	// An https:// Location without a port is the proxy's redirect to its HTTPS
+	// listener, which the test servers run on another port than 443.
+	if wu, err := url.Parse(want); err == nil && wu.Scheme == "https" && wu.Port() == "" && !strings.Contains(want, "{port}") {
+		want = "https://" + wu.Host + "{port}" + wu.RequestURI()
+	}
 	if strings.Contains(want, "{port}") {
 		gu, err := url.Parse(got)
 		wu, werr := url.Parse(strings.ReplaceAll(want, "{port}", ""))
@@ -585,6 +711,9 @@ func (rr *rulesRun) exchange(t *testing.T, q ruleVec) (*http.Response, []byte, e
 	if err != nil {
 		if errors.Is(err, errNoIPv6) {
 			return nil, nil, fmt.Errorf("%w: this host has no IPv6 loopback, so the fake core's listeners are IPv4 only and a peer of ::1 cannot reach them", errPeerUnusable)
+		}
+		if errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return nil, nil, fmt.Errorf("%w: cannot bind the source address %s (%v); on Linux the local route of 2001:db8::/32 on lo and net.ipv6.ip_nonlocal_bind=1 make it possible", errPeerUnusable, q.Peer, err)
 		}
 		if q.Peer != "127.0.0.1" && runtime.GOOS != "linux" {
 			return nil, nil, fmt.Errorf("%w: this system has no local address %s (%v); the case runs on Linux", errPeerUnusable, q.Peer, err)
@@ -688,7 +817,7 @@ func (rr *rulesRun) checkLines() {
 			continue
 		}
 		for i, w := range want {
-			if got[i].Status != w.status || got[i].Reason != w.reason {
+			if got[i].Status != w.status || (!w.anyReason && got[i].Reason != w.reason) {
 				t.Errorf("route %s, request %s: line has status %d reason %q, want status %d reason %q", id, w.name, got[i].Status, got[i].Reason, w.status, w.reason)
 			}
 		}

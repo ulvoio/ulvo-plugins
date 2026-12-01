@@ -192,7 +192,8 @@ func TestBuildRulesHoldsValuesAgain(t *testing.T) {
 }
 
 func TestFeaturesAreTheManifests(t *testing.T) {
-	want := []string{"exact", "rewrite", "answer", "response_headers", "address", "guard"}
+	want := []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
+		"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout"}
 	if !slices.Equal(features, want) {
 		t.Errorf("features %v", features)
 	}
@@ -212,7 +213,8 @@ func TestFrontendOrderOfARequest(t *testing.T) {
 		}
 		order := []string{"set-path", "normalize-uri path-strip-dotdot", "txn.hk", "map_str(/run/p/cfg/m/exact", "map_beg(/run/p/cfg/m/route",
 			"txn.ab", "status 404 content-type text/plain string \"unknown host", "podos-(act|tier)", "lua.podos_gate",
-			"status 413", "lua.podos_answer", "txn.up", "use_backend"}
+			// round 15f-2: address 403, password 401, rate 429, body 413, the rule's answer, busy 503, request headers
+			"lua.podos_auth", "status 401", "track-sc2", "status 413", "lua.podos_answer", "track-sc3", "lua.podos_rq", "txn.up", "use_backend"}
 		last := -1
 		for _, w := range order {
 			k := strings.Index(part, w)

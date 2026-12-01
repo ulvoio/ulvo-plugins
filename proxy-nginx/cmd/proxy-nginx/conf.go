@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
@@ -28,6 +29,23 @@ const maxAttempts = 5
 // at 62% of the zone, a margin of a half; a zone is address space that is
 // touched only as far as it is used.
 const routesZone = "20m"
+
+// authZone is the size of the dictionary of password records: 256 records of
+// at most 2,200 bytes take a 4 KiB page each (1 MiB), and a replaced record is
+// written before the old one is freed (design 11, M1). Measured by
+// TestAuthZoneAtEveryCap.
+const authZone = "2m"
+
+// slotOf is the slot of a request header name (any case) in the closed list of
+// the rule's request headers, or -1.
+func slotOf(name string) int {
+	for i, n := range pathrule.RequestHeaderNames {
+		if strings.EqualFold(n.Name, name) {
+			return i
+		}
+	}
+	return -1
+}
 
 var headerName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
@@ -51,6 +69,11 @@ type confParams struct {
 	Limits      sdk.ProxyLimits
 	Strip       []string
 	RoutesZone  string // the size of the routes dictionary; "" is routesZone (a test makes it small)
+	AuthZone    string // the size of the auth dictionary; "" is authZone (a test makes it small)
+	// StripSlot holds the slots of the closed list of request headers (index in
+	// pathrule.RequestHeaderNames) that the table's strip_headers names: they
+	// start empty (removed) whatever their default.
+	StripSlot map[int]bool
 }
 
 // confFor validates the parts of a table that enter the configuration text
@@ -63,17 +86,23 @@ func confFor(dir, module string, ls []listenSpec, t sdk.ProxyTable) (confParams,
 	}
 	l.DialAttempts = min(max(l.DialAttempts, 1), maxAttempts)
 	var strip []string
+	slots := map[int]bool{}
 	for _, n := range t.StripHeaders {
 		n = strings.ToLower(n)
 		if !headerName.MatchString(n) {
 			return confParams{}, fmt.Errorf("strip_headers: %q is not a header name", n)
+		}
+		if i := slotOf(n); i >= 0 {
+			// a name of the closed list has its own line (a rule may set it)
+			slots[i] = true
+			continue
 		}
 		if !ours[n] && !strings.HasPrefix(n, "podos-") && !slices.Contains(strip, n) {
 			strip = append(strip, n)
 		}
 	}
 	slices.Sort(strip)
-	return confParams{Dir: dir, Module: module, Listeners: ls, Limits: l, Strip: strip}, nil
+	return confParams{Dir: dir, Module: module, Listeners: ls, Limits: l, Strip: strip, StripSlot: slots}, nil
 }
 
 func (c confParams) listen(s listenSpec, first bool) string {
@@ -108,6 +137,11 @@ func (c confParams) proxyCommon() string {
     proxy_set_header Podos-Scheme $pd_scheme;
     proxy_set_header Podos-Request-Id $pd_rid;
 `)
+	// The closed list of request headers a rule may change: one line each, in
+	// every location, whatever the rules are (a rule only supplies values).
+	for i, n := range pathrule.RequestHeaderNames {
+		fmt.Fprintf(&b, "    proxy_set_header %s $rq_%d;\n", n.Name, i)
+	}
 	for _, n := range c.Strip {
 		fmt.Fprintf(&b, "    proxy_set_header %s \"\";\n", n)
 	}
@@ -164,7 +198,7 @@ var actions = []struct {
 	code int
 	text string
 }{
-	{"400", 400, "bad request"}, {"403", 403, "forbidden"}, {"404", 404, "unknown host"}, {"413", 413, "request too large"},
+	{"400", 400, "bad request"}, {"404", 404, "unknown host"}, {"413", 413, "request too large"},
 	{"421", 421, "misdirected request"}, {"431", 431, "too many headers"}, {"414", 414, "request too long"}, {"500", 500, "internal error"}, {"502", 502, "bad gateway"}, {"504", 504, "gateway timeout"}, {"503", 503, "service unavailable"},
 }
 
@@ -175,9 +209,14 @@ func (c confParams) text() string {
 	att := l.DialAttempts
 	var b strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f, a...) }
-	w("daemon off;\nworker_processes 1;\npid %s/nginx.pid;\nerror_log stderr warn;\nworker_shutdown_timeout 1h;\n", c.Dir)
+	// worker_rlimit_core 0: a crash of the worker leaves no core file, which
+	// would hold keys, hashes and Authorization headers from its memory.
+	w("daemon off;\nworker_processes 1;\nworker_rlimit_core 0;\npid %s/nginx.pid;\nerror_log stderr warn;\nworker_shutdown_timeout 1h;\n", c.Dir)
 	w("load_module %s;\nevents { worker_connections 8192; }\nhttp {\n", c.Module)
 	// absolute_redirect off: a rule's relative Location ("/new") is sent as written
+	// the variables of the closed list of request headers and the counters make
+	// more than the default hash can hold well
+	w("  variables_hash_max_size 2048;\n  variables_hash_bucket_size 128;\n")
 	w("  server_tokens off;\n  absolute_redirect off;\n  default_type text/plain;\n  sendfile off;\n  ignore_invalid_headers on;\n  underscores_in_headers off;\n")
 	w("  client_body_temp_path %[1]s/tmp/cb; proxy_temp_path %[1]s/tmp/pt; fastcgi_temp_path %[1]s/tmp/fc; uwsgi_temp_path %[1]s/tmp/uw; scgi_temp_path %[1]s/tmp/sc;\n", c.Dir)
 	// One large buffer of header_bytes: a request line or a header line cannot be
@@ -188,6 +227,10 @@ func (c confParams) text() string {
 	w("  client_header_timeout %ds;\n  client_body_timeout %ds;\n  send_timeout %ds;\n  keepalive_timeout %ds;\n  keepalive_requests 1000;\n",
 		l.HeaderTimeoutSeconds, l.BodyIdleTimeoutSeconds, l.BodyIdleTimeoutSeconds, l.IdleTimeoutSeconds)
 	w("  http2_max_concurrent_streams %d;\n  proxy_connect_timeout %ds;\n  proxy_send_timeout %ds;\n", l.HTTP2MaxStreams, l.DialTimeoutSeconds, l.BodyIdleTimeoutSeconds)
+	// 16k for the head of an answer (as HAProxy's buffer): a Set-Cookie line of 5 KiB
+	// must reach the cookie flags, not a 502 (trial N4e). proxy_busy_buffers_size
+	// must be at least that and under the other buffers (8 of 4k) less one.
+	w("  proxy_buffer_size 16k;\n  proxy_busy_buffers_size 16k;\n")
 	w("  proxy_http_version 1.1;\n  proxy_request_buffering off;\n  proxy_max_temp_file_size 0;\n  proxy_next_upstream off;\n  proxy_intercept_errors off;\n")
 	w("  ssl_protocols TLSv1.2 TLSv1.3;\n  ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;\n")
 	w("  ssl_prefer_server_ciphers off;\n  ssl_session_tickets off;\n  ssl_certificate_cache max=1000 inactive=10m valid=1m;\n")
@@ -201,11 +244,41 @@ func (c confParams) text() string {
 	}
 	w("  js_shared_dict_zone zone=routes:%s type=string;\n  js_shared_dict_zone zone=hosts:1m type=string;\n  js_shared_dict_zone zone=certs:8m type=string;\n", zone)
 	w("  js_shared_dict_zone zone=cnt:1m type=number;\n  js_shared_dict_zone zone=inflight:1m type=number;\n")
+	// Round 15f-2. auth: 256 records of at most 2,200 bytes (a page of 4 KiB each
+	// in the slab), twice over because njs allocates the new value of a key
+	// before it frees the old one. The counters of the lock and the rates evict
+	// their oldest entries when full (they are shared by every project: a flood
+	// must not refuse the others' visitors) and let an entry go after its window;
+	// busy holds the requests in flight of the origins of max_requests, by origin
+	// and worker pid, and never expires: when it cannot be written the request
+	// is refused (503).
+	az := c.AuthZone
+	if az == "" {
+		az = authZone
+	}
+	w("  js_shared_dict_zone zone=auth:%s type=string;\n", az)
+	w("  js_shared_dict_zone zone=authfail:1m type=number timeout=120s evict;\n")
+	w("  js_shared_dict_zone zone=rate_s:1m type=number timeout=2s evict;\n  js_shared_dict_zone zone=rate_m:4m type=number timeout=120s evict;\n")
+	w("  js_shared_dict_zone zone=busy:256k type=number;\n")
 	w("  js_set $decide d.decide;\n  js_set $inc d.inc;\n  js_set $dec d.dec;\n  js_set $cert d.cert;\n  js_set $key d.key;\n")
 	for i := 0; i < att; i++ {
 		w("  js_set $b%[1]d d.p%[1]d;\n", i)
 	}
 	w("  js_var $act;\n  js_var $rid;\n  js_var $dkey;\n  js_var $bks;\n  js_var $shm;\n  js_var $hsts;\n  js_var $tier;\n  js_var $infl;\n")
+	// Round 15f-2: the realm and Retry-After of a 401 and a 429, the origin and
+	// limit of the requests in flight and the key of the slot a request holds, and
+	// one variable for each name of the closed list of request headers: a header
+	// that a visitor may send and the application gets as it is (a pass name)
+	// reads the visitor's own; a removed one starts empty (nginx drops a header
+	// whose value is empty); decide writes the rule's value or "".
+	w("  js_var $realm;\n  js_var $retry;\n  js_var $mxi;\n  js_var $mxn;\n  js_var $mxk;\n")
+	for i, n := range pathrule.RequestHeaderNames {
+		if n.Default == pathrule.DefaultPass && !c.StripSlot[i] {
+			w("  js_var $rq_%d $http_%s;\n", i, strings.ReplaceAll(strings.ToLower(n.Name), "-", "_"))
+		} else {
+			w("  js_var $rq_%d;\n", i)
+		}
+	}
 	// The rule's variables: the request URI to send (the raw one unless the route
 	// rewrites), why the proxy itself answered (rule, address), the route's own
 	// answer, the route whose response headers change, and the default headers
@@ -247,6 +320,10 @@ func (c confParams) text() string {
     "~^[123]" "";
     "~^rule" rule;
     "~^address" address;
+    "~^password_wrong" password_wrong;
+    "~^password" password;
+    "~^rate" rate;
+    "~^busy" busy;
     "~^400:" bad_request;
     "~^503:none:none:" no_backend;
     "~^502:fail:" connect_refused;
@@ -265,7 +342,7 @@ func (c confParams) text() string {
 `, c.Dir)
 	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
 	// stub_status only here: this server listens on a Unix socket, never on a port.
-	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n    location = /zones { js_content d.zones; }\n    location = /stub { stub_status; }\n  }\n")
+	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n    location = /zones { js_content d.zones; }\n    location = /full { js_content d.full; }\n    location = /reap { js_content d.reap; }\n    location = /stub { stub_status; }\n  }\n")
 	var httpL, httpsL *listenSpec
 	for i := range c.Listeners {
 		if c.Listeners[i].TLS {
@@ -302,7 +379,15 @@ func (c confParams) locations() string {
 	for _, a := range actions {
 		tw("    location = /.podos-act/%s { internal; return %d \"%s\\n\"; }\n", a.name, a.code, a.text)
 	}
+	// The 403 of an address rule has the fixed text of 13.12, as 401 and 429
+	// have theirs: no newline.
+	tw("    location = /.podos-act/403 { internal; return 403 \"403 Forbidden\"; }\n")
 	tw("    location = /.podos-act/308 { internal; return 308 https://$host$request_uri; }\n")
+	// Round 15f-2: the refusals of the password, the rate and the requests in
+	// flight. 401 and 429 are never cached; the realm is checked by pattern.
+	tw("    location = /.podos-act/401 { internal; add_header WWW-Authenticate 'Basic realm=\"$realm\", charset=\"UTF-8\"' always; add_header Cache-Control no-store always; return 401 \"401 Unauthorized\"; }\n")
+	tw("    location = /.podos-act/429 { internal; add_header Retry-After $retry always; add_header Cache-Control no-store always; return 429 \"429 Too Many Requests\"; }\n")
+	tw("    location = /.podos-act/busy { internal; return 503 \"service busy\"; }\n")
 	tw("    location = /.podos-act/rule {\n      internal;\n%s      js_content d.answer;\n    }\n", ngxDefaultHeaders)
 	// The reserved prefixes belong to us whole: a path under them that is no action is never a route.
 	tw("    location ^~ /.podos-act/ { internal; return 404; }\n    location ^~ /.podos-tier/ { internal; return 404; }\n")
@@ -323,7 +408,7 @@ func (c confParams) locations() string {
 			tw("      proxy_pass http://$b%d$up_uri;\n    }\n", k)
 		}
 		for bi, bs := range bodyTiers {
-			tw("    location = /.podos-tier/%d_%d {\n      internal;\n      if ($act != proxy) { return 404 \"unknown host\\n\"; }\n      client_max_body_size %d;\n      proxy_read_timeout %ds;\n      js_header_filter d.hdr;\n      set $x $inc;\n%s%s", bi, ti, bs, ts, common, errorPages)
+			tw("    location = /.podos-tier/%d_%d {\n      internal;\n      if ($act != proxy) { return 404 \"unknown host\\n\"; }\n      client_max_body_size %d;\n      proxy_read_timeout %ds;\n      js_header_filter d.hdr;\n      set $x $inc;\n      if ($act = busy) { rewrite ^ /.podos-act/busy last; }\n%s%s", bi, ti, bs, ts, common, errorPages)
 			if att > 1 {
 				tw("      error_page 502 504 = @n%d_1;\n", ti)
 			} else {

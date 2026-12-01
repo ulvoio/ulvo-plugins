@@ -31,13 +31,17 @@ const (
 	ReasonRefused         = "refused"          // a rule refused it (reserved)
 	ReasonRule            = "rule"             // the route's own status or redirect answered (0.3)
 	ReasonAddress         = "address"          // the peer's address is not allowed by the route (0.3)
+	ReasonPassword        = "password"         // 401 without Basic credentials, or 429 for a locked client (0.3, round 15f-2)
+	ReasonPasswordWrong   = "password_wrong"   // 401 for a counted failure: a Basic value was sent and was unreadable, too long, of an unknown user or wrong (round 15f-2)
+	ReasonRate            = "rate"             // 429: the client is over the route's rate (0.3, round 15f-2)
+	ReasonBusy            = "busy"             // 503: the route's requests in flight are at their limit (0.3, round 15f-2)
 )
 
 // Reasons lists the closed set of reasons.
 var Reasons = [...]string{
 	ReasonNoBackend, ReasonConnectRefused, ReasonConnectTimeout, ReasonResponseTimeout,
 	ReasonBackendClosed, ReasonBodyTooLarge, ReasonBadRequest, ReasonClientClosed, ReasonRefused,
-	ReasonRule, ReasonAddress,
+	ReasonRule, ReasonAddress, ReasonPassword, ReasonPasswordWrong, ReasonRate, ReasonBusy,
 }
 
 // Bounds, in bytes, of the text of a request line. The proxy cuts to them
