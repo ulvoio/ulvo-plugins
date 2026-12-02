@@ -32,6 +32,14 @@ fi
 # tests start THIS binary; the image has no Go to build another.
 exe=/usr/local/bin/${dir}
 run='Conformance|Hardening'
+# The proxy hands its request lines to the adapter as Unix datagrams, and the
+# kernel queues at most net.unix.max_dgram_qlen of them; the rest the proxy
+# drops (lines_lost). The core raises it to 2048 in the proxy's namespace
+# (podos internal/network proxyrules.go); the new namespace of `--network
+# none` has the kernel's default of 10, which a short stall of the adapter
+# overruns (the HAProxy case access_mode_off_and_errors lost lines on amd64).
+# The container gets the value the plugin gets in production.
+qlen=2048
 root=$(pwd)
 out=$(mktemp -d)
 # The image is FROM scratch with USER 101:101 (it brings no shell and no user
@@ -52,6 +60,7 @@ for pkg in ${pkgs}; do
   docker run --rm --platform "linux/${arch}" \
     --read-only --tmpfs /tmp:rw,mode=1777 --cap-drop ALL \
     --security-opt no-new-privileges --network none \
+    --sysctl "net.unix.max_dgram_qlen=${qlen}" \
     --pids-limit 512 --memory 1g \
     -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
     -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=${exe}" \
@@ -85,6 +94,7 @@ for pkg in ${pkgs}; do
   docker run --rm --platform "linux/${arch}" \
     --read-only --tmpfs /tmp:rw,mode=1777 --cap-drop ALL \
     --security-opt no-new-privileges --network none \
+    --sysctl "net.unix.max_dgram_qlen=${qlen}" \
     --pids-limit 512 --memory 1g \
     -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
     -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=/t/${hooks}" -e PODOS_EXPECT_HOOKS=1 \

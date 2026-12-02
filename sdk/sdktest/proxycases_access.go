@@ -361,10 +361,23 @@ func caseAccessModes(t *testing.T, f *pfx) {
 	wg.Wait()
 	const total = rounds * 4
 	for _, id := range []string{"r-off", "r-err", "r-all"} {
-		waitUntil(t, 20*time.Second, "the counters of "+id, func() bool {
-			rc, ok := f.core.RouteCounters(id)
-			return ok && sumOf(rc.Status) >= total
-		})
+		// On a timeout the message says what did arrive: a count short of 12
+		// with lines_lost above zero is a line the proxy could not hand over.
+		var rc sdk.RouteCounters
+		var ok bool
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			rc, ok = f.core.RouteCounters(id)
+			if ok && sumOf(rc.Status) >= total {
+				break
+			}
+			if time.Now().After(deadline) {
+				p, _ := f.core.ProxyCounters()
+				t.Fatalf("timed out after 20s waiting for the counters of %s: %d of %d counted (sent: %v); proxy_requests %d, lines_read %d, lines_lost %d, lines_dropped %d",
+					id, sumOf(rc.Status), total, ok, p.ProxyRequests, p.LinesRead, p.LinesLost, p.LinesDropped)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	time.Sleep(2500 * time.Millisecond) // two flushes more: no late line
 	lines := func(id string) (n, bad int) {
