@@ -123,7 +123,7 @@ var ClosedResponseHeaders = []string{
 // Features is the closed set of rule features a proxy plugin declares in its
 // hello.
 var Features = []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-	"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout"}
+	"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights"}
 
 // Prefixes that no rule or domain entry may use.
 const (

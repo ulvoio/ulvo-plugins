@@ -26,6 +26,11 @@ const (
 	mapBatchBytes = 3500 // bytes of one payload, under the smallest buffer
 )
 
+// setWeightCmd is the runtime command that sets a server's weight.
+func setWeightCmd(id string, s backend) string {
+	return fmt.Sprintf("set server %s weight %d", leaveKey(id, s.Name), s.Weight)
+}
+
 // pushRuntime brings the process from have to want with no reload: the
 // certificates first, then backends and servers, then the maps (one version
 // each), and last what left. The files are already written; an error here
@@ -68,12 +73,19 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 				return err
 			}
 		}
-		oldSrv := map[string]bool{}
+		oldSrv := map[string]int{}
 		for _, s := range or.Backends {
-			oldSrv[s.Name] = true
+			oldSrv[s.Name] = s.Weight
 		}
 		for _, s := range nr.Backends {
-			if oldSrv[s.Name] {
+			if was, ok := oldSrv[s.Name]; ok {
+				// A weight takes effect at once, with no reload, and no
+				// connection that is open is touched.
+				if was != s.Weight {
+					if err := rc.runOK(setWeightCmd(id, s), ""); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			// Back while still leaving: it still exists in the process.
@@ -83,7 +95,7 @@ func (p *proxy) pushRuntime(have, want snapshot) error {
 				}
 				continue
 			}
-			if err := rc.runOK("add server r_"+id+"/"+s.Name+" "+s.Addr, "New server registered."); err != nil {
+			if err := rc.runOK("add server r_"+id+"/"+s.Name+" "+s.Addr+weightArg(s.Weight), "New server registered."); err != nil {
 				return err
 			}
 			if err := rc.runOK("set server r_"+id+"/"+s.Name+" state ready", ""); err != nil {

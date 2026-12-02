@@ -359,6 +359,27 @@ var PHRASES = {
 };
 var REDIRECTS = { 301: 'Moved Permanently', 302: 'Found', 307: 'Temporary Redirect', 308: 'Permanent Redirect' };
 
+// pickStart is the index of the first backend to try for the c-th request of a
+// route. Without weights it is round robin. With them (bw, the weights of the
+// list, not all equal) it is exact over every W requests, W being their sum:
+// request c takes slot x = (c * P) mod W, where P is about 0.618 W and has no
+// common factor with W (so the slots of one backend are spread, not a run),
+// and the backend whose span of weights holds x. No random numbers.
+function gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
+function pickStart(bw, n, c) {
+  if (!bw || bw.length !== n) { return c % n; }
+  var sum = 0, i;
+  for (i = 0; i < n; i++) { sum += bw[i]; }
+  var p = Math.round(sum * 0.618);
+  while (p > 1 && gcd(p, sum) !== 1) { p++; }
+  var x = ((c % sum) * (p % sum)) % sum;
+  for (i = 0; i < n; i++) {
+    if (x < bw[i]) { return i; }
+    x -= bw[i];
+  }
+  return 0;
+}
+
 function hostRec(host) {
   var H = ngx.shared.hosts;
   var s = H.get(host), key = host;
@@ -856,7 +877,7 @@ function run(r, v) {
   var n = list.length;
   if (n === 0) { return '503'; }
   var att = Number(ngx.shared.hosts.get(' attempts')) || 3;
-  var start = n > 1 ? ngx.shared.cnt.incr(f.k, 1, 0) % n : 0;
+  var start = n > 1 ? pickStart(rt.bw, n, ngx.shared.cnt.incr(f.k, 1, 0)) : 0;
   var out = [];
   for (var j = 0; j < n && j < att; j++) { out.push(list[(start + j) % n]); }
   v.bks = out.join(',');
@@ -1163,5 +1184,5 @@ export default {
   decide, p0, p1, p2, p3, p4, inc, dec, cert, key, ctl, reap, inflight, zones, full, hdr, answer,
   // pure functions, for the tests of the vectors
   bstr, cleanPath, ambiguous, encodePath, upstream, location, hostKey, parseAddr, inRange, allowed,
-  cutSegments, deeperThan, foldBytes, bytesOut, timeTier, anyBasic, basicCredentials, verifyBasic, clientKeys, windowOf, cookieFlags, cacheControlPrivate, caseShadowed
+  cutSegments, deeperThan, foldBytes, bytesOut, pickStart, timeTier, anyBasic, basicCredentials, verifyBasic, clientKeys, windowOf, cookieFlags, cacheControlPrivate, caseShadowed
 };

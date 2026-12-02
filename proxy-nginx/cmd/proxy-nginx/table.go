@@ -83,12 +83,15 @@ func segments(path string) int { return strings.Count(normPath(path), "/") }
 type routeRec struct {
 	ID string   `json:"id"`
 	B  []string `json:"b,omitempty"`
-	D  string   `json:"d,omitempty"`
-	M  int64    `json:"m,omitempty"`
-	T  int      `json:"t,omitempty"`
-	PO bool     `json:"po,omitempty"`
-	AP bool     `json:"ap,omitempty"`
-	SH string   `json:"sh,omitempty"`
+	// BW are the weights of B, in the same order, only when they are not all
+	// equal ("w" is the rewrite): route.js without it picks round robin.
+	BW []int  `json:"bw,omitempty"`
+	D  string `json:"d,omitempty"`
+	M  int64  `json:"m,omitempty"`
+	T  int    `json:"t,omitempty"`
+	PO bool   `json:"po,omitempty"`
+	AP bool   `json:"ap,omitempty"`
+	SH string `json:"sh,omitempty"`
 	// The fields of a rule (protocol 0.3), present only on a route that has them.
 	W  string  `json:"w,omitempty"`  // rewrite: "/" strips; "" none
 	AN *ansRec `json:"an,omitempty"` // the route's own answer
@@ -380,11 +383,20 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 		}
 		rec := routeRec{ID: rt.ID, D: rt.ToDaemon, M: rt.MaxBodyBytes, T: rt.ResponseTimeoutSeconds,
 			PO: rt.PlainOnly, AP: rt.AllowPlainHTTP && rt.Auth == "", SH: rt.SecurityHeaders}
+		var ws []int
 		for _, b := range rt.Backends {
 			if _, err := netip.ParseAddrPort(b.Addr); err != nil {
 				return nil, nil, nil, fmt.Errorf("route %s: backend: %w", rt.ID, err)
 			}
+			w, err := adapter.BackendWeight(b.Weight)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("route %s: backend %s: %w", rt.ID, b.Addr, err)
+			}
 			rec.B = append(rec.B, b.Addr)
+			ws = append(ws, w)
+		}
+		if !adapter.EqualWeights(ws) {
+			rec.BW = ws
 		}
 		b, err := recordOf(rt, &rec, auths)
 		if err != nil {

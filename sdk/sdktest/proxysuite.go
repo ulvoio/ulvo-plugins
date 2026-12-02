@@ -29,6 +29,7 @@ func RunProxyConformance(t *testing.T, tg ProxyTarget) {
 	t.Run("rules", func(t *testing.T) { RunProxyRules(t, tg) })
 	t.Run("rules2", func(t *testing.T) { RunProxyRules2(t, tg) })
 	t.Run("rules3", func(t *testing.T) { RunProxyRules3(t, tg) })
+	t.Run("weights", func(t *testing.T) { RunProxyWeights(t, tg) })
 	t.Run("fixhap", func(t *testing.T) { runProxyCases(t, tg, proxyFixHapCases) })
 }
 

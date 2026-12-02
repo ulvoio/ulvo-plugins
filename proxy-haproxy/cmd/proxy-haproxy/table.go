@@ -9,9 +9,24 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/podos-org/podos-plugins/internal/adapter"
 	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
 	"github.com/podos-org/podos-plugins/sdk"
 )
+
+// equalWeights sets every weight to 1 when they are all the same: the same
+// share, and the configuration of a table without weights.
+func equalWeights(bs []backend) {
+	ws := make([]int, len(bs))
+	for i, b := range bs {
+		ws[i] = b.Weight
+	}
+	if adapter.EqualWeights(ws) {
+		for i := range bs {
+			bs[i].Weight = 1
+		}
+	}
+}
 
 // Rule H1: nothing from the table reaches haproxy.cfg, a map, crt.list or a
 // runtime command unless it was checked here. A value that fails makes the
@@ -92,6 +107,10 @@ type route struct {
 type backend struct {
 	Name string // the server's name in HAProxy
 	Addr string
+	// Weight is 1 to 256; the same for every server of a route whose weights
+	// are all equal (they are then 1: the configuration and the runtime calls
+	// are the ones of a table without weights).
+	Weight int
 }
 
 // model is a checked table.
@@ -323,8 +342,13 @@ func parse(t sdk.ProxyTable) (*model, error) {
 				continue // the same replica twice is one server
 			}
 			seenAddr[n] = true
-			r.Backends = append(r.Backends, backend{Name: n, Addr: ap.String()})
+			wt, err := adapter.BackendWeight(b.Weight)
+			if err != nil {
+				return nil, fmt.Errorf("route %s: backend %s: %w", rt.ID, b.Addr, err)
+			}
+			r.Backends = append(r.Backends, backend{Name: n, Addr: ap.String(), Weight: wt})
 		}
+		equalWeights(r.Backends)
 		rl, field, err := buildRules(rt, p, l)
 		// A wait of more than 300 s is the long timeout (the nginx tier above 300):
 		// only with max_requests of 1 to MaxLongInFlight, else the route is closed.

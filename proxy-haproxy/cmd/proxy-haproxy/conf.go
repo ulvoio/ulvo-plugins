@@ -230,7 +230,7 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	for _, id := range ids {
 		w("backend r_%s from routes\n", id)
 		for _, s := range m.Routes[id].Backends {
-			w("    server %s %s\n", s.Name, s.Addr)
+			w("    server %s %s%s\n", s.Name, s.Addr, weightArg(s.Weight))
 		}
 		w("\n")
 	}
@@ -238,6 +238,14 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	f.Maps = m.maps()
 	f.CrtList = m.crtList(l, withPlaceholder)
 	return f
+}
+
+// weightArg is the server line's weight: none for 1, HAProxy's default.
+func weightArg(w int) string {
+	if w <= 1 {
+		return ""
+	}
+	return fmt.Sprintf(" weight %d", w)
 }
 
 // frontend writes one public frontend. The rules are in the order of the

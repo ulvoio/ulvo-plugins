@@ -28,8 +28,9 @@ const (
 var leaveEvery = time.Second
 
 type leavingServer struct {
-	addr  string
-	since time.Time
+	addr   string
+	weight int // what the running process holds for it
+	since  time.Time
 }
 
 // leaveKey is the name of a server in the runtime commands: backend/server.
@@ -96,7 +97,7 @@ func (p *proxy) retire(id string, s backend) error {
 	if p.leave == nil {
 		p.leave = map[string]leavingServer{}
 	}
-	p.leave[be] = leavingServer{addr: s.Addr, since: time.Now()}
+	p.leave[be] = leavingServer{addr: s.Addr, weight: s.Weight, since: time.Now()}
 	p.armLeave()
 	return nil
 }
@@ -112,6 +113,11 @@ func (p *proxy) reviveLeaving(id string, s backend) (bool, error) {
 	}
 	if l.addr != s.Addr {
 		return true, errNeedReload
+	}
+	if l.weight != s.Weight {
+		if err := p.rc.runOK(setWeightCmd(id, s), ""); err != nil {
+			return true, err
+		}
 	}
 	if err := p.rc.runOK("set server "+be+" state ready", ""); err != nil {
 		return true, err

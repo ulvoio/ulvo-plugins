@@ -310,6 +310,10 @@ const (
 	FeatureCookies         = "cookies"
 	FeatureRequestHeaders  = "request_headers"
 	FeatureLongTimeout     = "long_timeout"
+	// FeatureWeights: each request picks a backend with probability
+	// weight/sum (weights 1 to 256); a weight change needs no reload and
+	// touches no open connection (PROTOCOL.md 13.5).
+	FeatureWeights = "weights"
 )
 
 // Status is the answer of the status hook.

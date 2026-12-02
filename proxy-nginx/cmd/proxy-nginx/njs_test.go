@@ -54,6 +54,7 @@ var out = ops.map(function (o) {
   case "win": return r.windowOf(o.unix, o.per);
   case "cookie": { var l = r.cookieFlags(unh(o.raw), { s: o.s, h: o.h, ss: o.ss }); return l === null ? null : hx(l); }
   case "cache": return hx(r.cacheControlPrivate(unh(o.raw), o.present));
+  case "pick": return o.cs.map(function (c) { return r.pickStart(o.bw, o.bw ? o.bw.length : o.n, c); });
   case "tier": return r.timeTier({ t: o.t, mx: o.mx, d: o.d }, o.up);
   case "shadow": {
     globalThis.ngx = { shared: { routes: { get: function () { return o.list === null ? undefined : o.list; } } } };

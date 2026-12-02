@@ -564,7 +564,15 @@ func (p *refProxy) handler(secure bool) http.Handler {
 		if route.ToDaemon != "" {
 			info.cands = []string{snap.table.DaemonBackend}
 		} else if n := len(route.Backends); n > 0 {
-			first := int(snap.rr[route.ID].Add(1)-1) % n
+			c := int(snap.rr[route.ID].Add(1) - 1)
+			first := c % n
+			if sum := weightSum(route.Backends); sum != n {
+				// weights: the c-th request takes slot c mod sum (exact over sum requests)
+				x := c % sum
+				for first = 0; first < n-1 && x >= max(route.Backends[first].Weight, 1); first++ {
+					x -= max(route.Backends[first].Weight, 1)
+				}
+			}
 			for i := 0; i < n && i < p.limits.DialAttempts; i++ {
 				info.cands = append(info.cands, route.Backends[(first+i)%n].Addr)
 			}
@@ -764,4 +772,12 @@ func TestReferenceProxyHardening(t *testing.T)   { RunProxyHardening(t, refTarge
 func hostOnlyAddr(a string) string {
 	h, _, _ := net.SplitHostPort(a)
 	return h
+}
+
+func weightSum(bs []sdk.ProxyBackend) int {
+	s := 0
+	for _, b := range bs {
+		s += max(b.Weight, 1)
+	}
+	return s
 }

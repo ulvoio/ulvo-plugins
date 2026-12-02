@@ -591,7 +591,7 @@ capabilities = ["proxy"]
 [proxy]
 software = "nginx"              # shown to the user
 software_version = "1.30.0"
-features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard
+features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard, ... weights
 ```
 
 ### 13.1 The container, as it differs from section 2
@@ -688,9 +688,19 @@ reload is allowed only when the listeners or the global limits change.
 | `policy.client_ca_pem` | string | when set, require a client certificate signed by this CA on 443 |
 | `strip_headers` | list of strings | request header names (lower case) removed from every visitor request (section 13.6) |
 
-Round robin over the backends of a route, weights respected; a connect that
-fails goes to the next backend, up to `dial_attempts`. Health checks are the
-core's: only ready replicas are in the table.
+Without the feature `weights` (below), the backends of a route are served
+round robin and `weight` is not looked at; a connect that fails goes to the
+next backend, up to `dial_attempts`. Health checks are the core's: only ready
+replicas are in the table.
+
+**Weights (feature `weights`).** A plugin that declares `weights` promises:
+each request picks a backend with probability `weight` over the sum of the
+weights of the route (a weight is 1 to 256; 0 is read as 1; any other value
+refuses the table); a connect that fails goes to the next backend in the order
+of the list, up to `dial_attempts`; a change of a weight needs no reload and
+never touches a connection that is open. The core sends a weight other than 1
+only to a plugin that declares the feature. The pick is per request, also on
+a kept connection.
 
 ### 13.6 Headers, `strip_headers` and the `podos-` rule
 
@@ -1032,7 +1042,8 @@ is sent only to a plugin that named its feature.
 that does not declare one gets no field of it: the core sends the routes
 that need it closed (they answer 503). A plugin that still receives such a
 field closes the route itself and lists it in `refused`; it never serves the
-route without the field.
+route without the field. Round 15g adds a thirteenth name, `weights` (13.5):
+it adds no field; a plugin without it is sent weight 1 for every backend.
 
 **Fields.**
 
@@ -1277,6 +1288,13 @@ and 200 again after the table without it) and `rules3_case_refused_route_guards`
 (a route the plugin refuses that carries `guards`: `/admin` is 503, `/ADMIN`,
 `/Admin/users` and `/%41dmin` are still 400).
 
+The case of round 15g (`weights_split_and_change`; skipped, with the reason
+printed, by a plugin that does not declare `weights`): a route with two
+backends of weights 1 and 3 gets 400 requests, on new connections and on one
+kept connection, and each share is within 4 points of 25 and 75; a new table
+with 3 and 1 turns the split around for the next 400; a request that is in
+flight when the table changes is answered.
+
 Listed difference of HAProxy: a raw 8-bit byte in the request line is answered
 400 by HAProxy's own parser (the percent-encoded form agrees with nginx and the
 vectors); the reason of such a 400 is none.
@@ -1328,3 +1346,5 @@ line of the list "what the proxy is told".
 - The answer of `apply` has `rule_routes` and `refused`; a refused rule field
   closes its route and no longer fails the apply.
 - The request-line reasons `rule` and `address` are new.
+- Round 15g, still `0.3`: the feature `weights` joins the closed set; a plugin
+  that names it honours `routes[].backends[].weight` as 13.5 says.
