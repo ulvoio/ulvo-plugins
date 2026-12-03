@@ -162,7 +162,7 @@ Answer:
   a plugin at a time. Hooks of different extension points may overlap.
 - **Failure.** When a hook fails or the plugin is not ready, the state the
   core applied last stays in force. The core repeats with a growing delay
-  and shows the failure in `podos plugin list`.
+  and shows the failure in `podos plugin ls`.
 - **Clean-up is best effort.** A clean-up hook for something that no longer
   exists answers success.
 
@@ -196,7 +196,7 @@ the same objects as in `hello`. Field names and types are those of the manifest 
 ```
 
 `state` is `ok`, `degraded` or `failing`. `message` is one line of at most
-200 characters, shown in `podos plugin list`.
+200 characters, shown in `podos plugin ls`.
 
 ### 6.3 `GET /domains`
 
@@ -475,7 +475,7 @@ The web UI later builds its form from this list.
 | `podos plugin upgrade NAME` | Look in the index the plugin was installed from, show the old and new digest and the capability difference, ask for approval of new capabilities, start the new version, wait for `hello`, stop the old one. On failure the old version keeps running. |
 | `podos plugin disable NAME` / `enable NAME` | Stop or start the container. Applied state stays in force while disabled. |
 | `podos plugin remove NAME` | Stop the container; remove what the core applied for this plugin (ingress policy, address sets), its configuration, secrets and key-value store. Objects at the provider (DNS records) are not removed; the command says so. |
-| `podos plugin list`, `logs NAME`, `run NAME ACTION` | Show state and status, show the log, run an action. |
+| `podos plugin ls`, `logs NAME`, `run NAME ACTION` | Show state and status, show the log, run an action. |
 
 ### 10.1 Plugin commands
 
@@ -495,7 +495,7 @@ podos cloudflare --help
   and the name of an installed plugin is unique on the server whatever
   index it came from: a second plugin of the same name is refused. When a
   later Podos version adds a core command with the name of an installed
-  plugin, the core command wins, `podos plugin list` shows a notice, and
+  plugin, the core command wins, `podos plugin ls` shows a notice, and
   the plugin is reached with `podos plugin run`.
 - The server resolves the word, so the plugin commands are those of the
   server the current context points at. `podos help` lists them under their
