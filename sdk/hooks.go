@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/podos-org/podos-plugins/internal/h1"
 )
@@ -111,6 +112,8 @@ func (s *server) handle(w *h1.ResponseWriter, r *h1.Request) {
 		s.serveIf(s.p.Proxy != nil, w, r, name, ApplyDeadline, s.proxyApply)
 	case "proxy/status":
 		s.serveIf2(s.p.Proxy != nil, w, r, name, h1.MethodGet, StatusDeadline, s.proxyStatus)
+	case "edge/converge":
+		s.serveIf(s.p.Edge != nil, w, r, name, convergeDeadline, s.edgeConverge)
 	case "dns/present":
 		s.serveIf(s.p.DNS != nil, w, r, name, dnsDeadline, s.dnsPresent)
 	case "dns/cleanup":
@@ -369,6 +372,48 @@ func (s *server) dnsConverge(ctx context.Context, body []byte) (any, error) {
 	return res, nil
 }
 
+func (s *server) edgeConverge(ctx context.Context, body []byte) (any, error) {
+	var req EdgeRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Hosts) > MaxEdgeHosts {
+		return nil, Errorf(CodeInvalid, "more than %d hosts", MaxEdgeHosts)
+	}
+	for _, h := range req.Hosts {
+		if err := checkText("host", h.Host, maxNameLen); err != nil {
+			return nil, err
+		}
+	}
+	res, err := s.p.Edge.ConvergeEdge(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if res.Hosts == nil {
+		res.Hosts = []EdgeAnswer{}
+	}
+	for i := range res.Hosts {
+		a := &res.Hosts[i]
+		a.Detail = s.clip(a.Detail)
+		a.Error = s.clip(a.Error)
+	}
+	return res, nil
+}
+
+// clip removes secret values and cuts a text to MaxText bytes on a rune
+// boundary.
+func (s *server) clip(text string) string {
+	text = strings.ToValidUTF8(s.red.apply(text), "?")
+	if len(text) <= MaxText {
+		return text
+	}
+	cut := MaxText
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
 func (s *server) sign(ctx context.Context, body []byte) (any, error) {
 	var req SignRequest
 	if err := decode(body, &req); err != nil {
@@ -403,17 +448,36 @@ func (s *server) serveAction(w *h1.ResponseWriter, r *h1.Request, name string) {
 		s.respondError(ctx, w, "action/"+name, err)
 		return
 	}
+	if req.Action != "" && req.Action != name {
+		s.respondError(ctx, w, "action/"+name, Errorf(CodeInvalid, "action in the body differs from the path"))
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Stream(200)
 	lw := &lineWriter{ctx: ctx, w: w, red: s.red}
 	_, err := safely(func() (any, error) { return nil, fn(ctx, req.Args, lw) })
-	final := actionLine{Done: true}
+	final := ActionLine{Done: true, Set: lw.takeSet(s.red)}
 	if err != nil {
 		e := s.toError(err)
 		Logger(ctx).Warn("action failed", "action", name, "code", string(e.Code), "message", e.Message)
-		final = actionLine{Error: e}
+		final = ActionLine{Error: s.clip(e.Message), Code: e.Code}
 	}
 	lw.finish(final)
+}
+
+// takeSet returns the map of SetResult, with secret values removed and every
+// text clipped; nil when there is none.
+func (l *lineWriter) takeSet(red *redactor) map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.set) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(l.set))
+	for k, v := range l.set {
+		out[k] = strings.ToValidUTF8(red.apply(v), "?")
+	}
+	return out
 }
 
 // lineWriter streams the lines of an action. After finish it refuses
@@ -426,6 +490,7 @@ type lineWriter struct {
 	mu     sync.Mutex
 	err    error
 	closed bool
+	set    map[string]string // SetResult
 }
 
 var errActionDone = errors.New("sdk: the action has ended")
@@ -445,7 +510,7 @@ func (l *lineWriter) Line(text string) error {
 }
 
 // finish writes the last line and closes the writer.
-func (l *lineWriter) finish(last actionLine) { _ = l.write(last, true) }
+func (l *lineWriter) finish(last ActionLine) { _ = l.write(last, true) }
 
 func (l *lineWriter) write(v any, last bool) error {
 	l.mu.Lock()

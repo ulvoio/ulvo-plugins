@@ -777,7 +777,63 @@ function rateStep(v, q, now, keys) {
 // fill; bit i of a route's "nd" is set when the rule named the i-th.
 var DEFAULTS = ['x-content-type-options', 'x-frame-options', 'referrer-policy', 'cross-origin-opener-policy', 'permissions-policy'];
 
+// ---- The edge listener (protocol 0.4, 13.14). The server of the listener is the
+// public server's, with $edge set: run() below has the extra steps. The peer is
+// the socket's own address ($remote_addr, no realip, no PROXY protocol).
+//
+// hosts: "<peer>|<host>" -> "1" for an edge host (a "|" is in no host name);
+//        " edge_header" -> the visitor header's name (lower case)
+
+// edgeAuthority is the host part of the request as it was sent: the one of an
+// absolute request target, else the Host header. A port in it (the host as
+// $host has it never shows one) is a 421.
+function edgeAuthority(v) {
+  var line = v.request, a = line.indexOf(' '), b = line.lastIndexOf(' ');
+  var t = a >= 0 && b > a ? line.slice(a + 1, b) : '';
+  if (t.charAt(0) === '/') { return String(v.http_host || ''); }
+  var s = t.indexOf('://');
+  if (s < 0) { return String(v.http_host || ''); }
+  t = t.slice(s + 3);
+  var e = t.search(/[\/?#]/);
+  return e < 0 ? t : t.slice(0, e);
+}
+
+var OCTET = /^(0|[1-9][0-9]{0,2})$/;
+
+// visitorAddr: the text of the one bare address in the header `name`, or null
+// (the request is a 400): exactly one line, no list, port, bracket, zone, blank,
+// prefix length or leading zero in a dotted octet. An IPv4 address mapped into
+// IPv6 is its dotted form. IPv6 is written in lower case.
+function visitorAddr(r, name) {
+  var raw = r.rawHeadersIn, val = null;
+  for (var i = 0; i < raw.length; i++) {
+    if (raw[i][0].toLowerCase() === name) {
+      if (val !== null) { return null; }
+      val = raw[i][1];
+    }
+  }
+  if (val === null || !/^[0-9A-Fa-f:.]{2,45}$/.test(val)) { return null; }
+  var tail = val.slice(val.lastIndexOf(':') + 1);
+  if (tail.indexOf('.') >= 0) {
+    var oc = tail.split('.');
+    if (oc.length !== 4) { return null; }
+    for (var j = 0; j < 4; j++) { if (!OCTET.test(oc[j])) { return null; } }
+  } else if (val.indexOf(':') < 0) {
+    return null;
+  }
+  var ip = parseAddr(val);
+  if (!ip) { return null; }
+  return ip.length === 4 ? ip.join('.') : val.toLowerCase();
+}
+
 function run(r, v) {
+  var edge = v.edge === '1';
+  var peer = r.remoteAddress;
+  // Rule 1: the peer and the host, before anything else is read.
+  if (edge) {
+    var eh = hostKey(v.host);
+    if (eh === null || edgeAuthority(v).indexOf(':') >= 0 || !ngx.shared.hosts.get(peer + '|' + eh)) { return '421'; }
+  }
   var raw = r.rawHeadersIn;
   if (raw.length > 100) { return '431'; }
   var auths = [];   // every Authorization line, as nginx's $http_ joins them
@@ -804,19 +860,37 @@ function run(r, v) {
   var cp = cleanPath(rp);
   if (cp === null) { return '400'; }
   var host = hostKey(v.host);
-  var https = v.scheme === 'https';
-  if (https && hostKey(String(v.ssl_server_name || '')) !== host) { return '421'; }
+  // The edge listener's request is HTTPS (rule 4): no 308, HSTS as on 443; it has
+  // no SNI. Its routes are looked up as on port 80, so that a plain_only route is
+  // found (and refused) instead of passed over to a shorter one.
+  var https = edge || v.scheme === 'https';
+  if (!edge && https && hostKey(String(v.ssl_server_name || '')) !== host) { return '421'; }
   var h = host === null ? null : hostRec(host);
   if (!h) { return '404'; }
   var key = cp.length > 1 && cp[cp.length - 1] === '/' ? cp.slice(0, -1) : cp;
   if (key === '/') { key = ''; }
-  var f = findRoute(h, key, https);
+  var f = findRoute(h, key, edge ? false : https);
   // Port 80: the host's redirect flag sends a request there to HTTPS unless the
   // route is served on port 80 on purpose. A route with a password on a host
   // with TLS never answers its 401 on port 80 (the challenge and the
   // credentials would cross in the clear): 308 whatever the flag says.
-  if (!https && ((h.rec.r && !(f && (f.rt.po || f.rt.ap))) || (h.rec.t === 1 && f && f.rt.a))) { return '308'; }
+  // An edge host (13.14 rule 6) is a TLS host whatever its routes say: a route's
+  // allow-plain-http does not serve it on port 80 (po, the challenge, does).
+  // The proxy does not trust the table's flag for it: a host with an edge peer
+  // (h.rec.e) redirects whatever "r" says, also with a certificate.
+  if (!https && (((h.rec.r || h.rec.e) && !(f && (f.rt.po || (f.rt.ap && !h.rec.e))))|| (h.rec.t === 1 && f && f.rt.a))) { return '308'; }
   if (f) { v.rid = f.rt.id; }   // before any answer of the route, so that its request line has an id
+  // Rules 2 and 3: only a route of the host with backends (the daemon's, a plain
+  // only one and one of every host are 421), then the visitor's address, which is
+  // the client from here on (the address rules, the rate, the log, X-Forwarded-For).
+  var cli = peer;
+  if (edge && f) {
+    if (f.rt.d || f.rt.po || f.k.charAt(0) === ' ') { return '421'; }
+    var hn = ngx.shared.hosts.get(' edge_header');
+    cli = hn ? visitorAddr(r, hn) : null;
+    if (cli === null) { return '400'; }
+    v.vip = cli;
+  }
   // A guarded host also refuses a path deeper than any route can be (a route's
   // path has at most MAX_SEGMENTS segments): nothing legitimate asks for one,
   // and the answer there is closed rather than a walk. An unguarded host
@@ -832,15 +906,15 @@ function run(r, v) {
   if (!f) { return '404'; }
   var rt = f.rt;
   if (rt.al || rt.dn) {
-    if (!allowed(rt, parseAddr(r.remoteAddress))) { v.why = 'address'; return '403'; }
+    if (!allowed(rt, parseAddr(cli))) { v.why = 'address'; return '403'; }
   }
   // Round 15f-2, in the order of PROTOCOL 13.13: the password, then the rate.
   // Only a request that passed the address check reaches them, and only one
   // that passed the password is counted by the rate.
   var keys = null, now = 0, ip = null;
   if (rt.a || rt.q) {
-    ip = parseAddr(r.remoteAddress);
-    keys = clientKeys(ip, r.remoteAddress);
+    ip = parseAddr(cli);
+    keys = clientKeys(ip, cli);
     now = unixNow();
   }
   if (rt.a) {

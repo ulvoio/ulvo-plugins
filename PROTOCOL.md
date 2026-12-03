@@ -1,13 +1,15 @@
-> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.3.
+> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.4.
 
-# Podos plugin protocol, version 0.3
+# Podos plugin protocol, version 0.4
 
 Status: unstable. Until protocol 1.0 any version may break the previous
 one. Version 0.1 is the protocol of provider plugins (sections 1 to 12);
 version 0.2 adds the extension point `proxy` and the plugin kind `proxy`
-(sections 13 to 16); version 0.3 adds rules by path to it (section 13.12).
-A plugin that implements only providers keeps speaking 0.1; a plugin that
-implements `proxy` speaks 0.3.
+(sections 13 to 16); version 0.3 adds rules by path to it (section 13.12);
+version 0.4 adds the extension point `edge` of the provider kind and the
+edge listener of the proxy (sections 13.14 and 18). From 0.4 there is one
+version number for every plugin: all plugins speak `0.4`, and a plugin
+that says an older number is refused.
 
 The words "must" and "may" are requirements on a plugin or on the core.
 
@@ -104,7 +106,7 @@ Request:
 {
   "name": "cloudflare",
   "version": "0.1.0",
-  "protocols": ["0.1"],
+  "protocols": ["0.4"],
   "extension_points": ["dns", "certificates", "ingress-policy"]
 }
 ```
@@ -113,7 +115,7 @@ Answer:
 
 ```json
 {
-  "protocol": "0.1",
+  "protocol": "0.4",
   "capabilities": ["dns", "certificates", "ingress-policy", "domains-read"],
   "config": {"api_token": "…", "strict": true},
   "secret_fields": ["api_token"],
@@ -129,7 +131,7 @@ Answer:
   secret field of the manifest, also one that has no value in `config`.
 - `protocols` lists every version the plugin speaks. The core chooses the
   highest one it also speaks. Without a common version it answers
-  `unsupported_version` with `"supported": ["0.1"]`, and the plugin must
+  `unsupported_version` with `"supported": ["0.4"]`, and the plugin must
   exit with a non-zero status.
 - Within one major a higher minor only adds fields, calls and hooks. While
   the major is 0 this is an intention, not a promise.
@@ -278,6 +280,7 @@ when the capability of the same name is granted.
 | `POST /dns/cleanup` | `dns` | 60 s |
 | `POST /dns/converge` | `dns` | 120 s |
 | `POST /certificates/sign` | `certificates` | 60 s |
+| `POST /edge/converge` | `edge` | 120 s (section 18) |
 | `POST /proxy/apply` | `proxy` | 30 s (section 13) |
 | `GET /proxy/status` | `proxy` | 5 s (section 13) |
 
@@ -300,7 +303,12 @@ when the capability of the same name is granted.
   (`"true"` for a `bool`). The answer is status 200 with
   newline-delimited JSON, one object per line, flushed as it is produced:
   `{"line": "token is valid"}` for output, and as the last line
-  `{"done": true}` or `{"error": {"code": "...", "message": "..."}}`.
+  `{"done": true}` (protocol 0.4: with an optional `"set"`, section 18.3) or
+  `{"error": "message", "code": "unavailable"}`. Since 0.4 `error` is text
+  (at most 300 bytes, without secrets) and `code` is one of the codes of
+  section 3; before 0.4 `error` was an object. The request also repeats the
+  action: `{"action": "check", "args": {...}}`; a name that differs from the
+  path is `invalid`. A line is at most 300 bytes for the core.
 
 ### 7.2 `dns`
 
@@ -403,7 +411,7 @@ kind = "provider"                # "provider" (the default) or "proxy" (section 
 name = "cloudflare"              # [a-z][a-z0-9-]{1,30}
 version = "0.1.0"                # semantic version
 description = "DNS, certificates and edge protection through Cloudflare"
-protocols = ["0.1"]
+protocols = ["0.4"]
 extension_points = ["dns", "certificates", "ingress-policy"]
 capabilities = ["dns", "certificates", "ingress-policy", "domains-read"]
 egress = ["api.cloudflare.com"]  # shown at install; not enforced in version 0
@@ -513,7 +521,7 @@ podos cloudflare --help
           "version": "0.1.0",
           "image": "ghcr.io/podos-org/plugin-cloudflare",
           "digest": "sha256:…",
-          "protocols": ["0.1"],
+          "protocols": ["0.4"],
           "capabilities": ["dns", "certificates", "ingress-policy", "domains-read"],
           "signatures": []
         }
@@ -574,7 +582,7 @@ configuration appears in the log or in an error `message`.
 A proxy plugin is the public front door of the server: it takes the
 connections on ports 80 and 443 and forwards requests to services. Its
 manifest has `kind = "proxy"`, `extension_points = ["proxy"]` and
-`protocols = ["0.3"]`; in `hello` it sends `protocols: ["0.3"]`,
+`protocols = ["0.4"]`; in `hello` it sends `protocols: ["0.4"]`,
 `extension_points: ["proxy"]` and its `features` (section 13.12), and the answer grants `capabilities:
 ["proxy"]` with `config: {}`. Which proxy software may run, with which
 limits, comes from the core's own table of known proxies, never from the
@@ -584,14 +592,14 @@ manifest or from `hello`.
 kind = "proxy"
 name = "proxy-nginx"
 version = "0.1.0"
-protocols = ["0.3"]
+protocols = ["0.4"]
 extension_points = ["proxy"]
 capabilities = ["proxy"]
 
 [proxy]
 software = "nginx"              # shown to the user
 software_version = "1.30.0"
-features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard, ... weights
+features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard, ... weights, edge (13.14)
 ```
 
 ### 13.1 The container, as it differs from section 2
@@ -619,6 +627,12 @@ The plugin connects. The core answers with one line of JSON and closes:
 ```json
 {"names": ["http", "https"]}
 ```
+
+With the feature `edge` (section 13.14) the line has three names, `edge`
+always last: `{"names": ["http", "https", "edge"]}`. The core hands the third
+listener only to a proxy that declared `edge` in `hello`, and only when a
+provider plugin is enabled at the proxy's start. The SDK's limit is eight
+descriptors.
 
 The open listening sockets follow as file descriptors (`SCM_RIGHTS`) in the
 same message, in the order of the names. The core answers only after
@@ -687,6 +701,8 @@ reload is allowed only when the listeners or the global limits change.
 | `policy.visitor_address_header` | string | take the visitor's address from this header, only on connections from `allowed_sources` |
 | `policy.client_ca_pem` | string | when set, require a client certificate signed by this CA on 443 |
 | `strip_headers` | list of strings | request header names (lower case) removed from every visitor request (section 13.6) |
+| `edge` | object, optional | `{"visitor_header": "cf-connecting-ip"}`: present when the listener `edge` exists (0.4, section 13.14); `visitor_header` is the one request header, in lower case, that the visitor's address is read from on that listener |
+| `hosts[].edge_peer` | string, optional | an IPv4 address: the host is an edge host, served on the edge listener to a connection whose peer address is exactly this, and to no other. Never set on a wildcard (0.4, section 13.14) |
 
 Without the feature `weights` (below), the backends of a route are served
 round robin and `weight` is not looked at; a connect that fails goes to the
@@ -713,6 +729,15 @@ and every `Hop-by-hop` header. Then it sets, on every request to a backend:
 - `X-Forwarded-Host` (the `Host` the visitor used), `X-Forwarded-Proto`
   (`http` or `https`) and `X-Request-Id` (a new value for every request;
   the visitor's is discarded). The `Host` header passes unchanged.
+
+**The list rule (0.4).** `strip_headers` is a list of names, never a prefix
+and never a pattern: a proxy removes every name of it on EVERY listener, and
+a header that is not in the list passes, also when it starts with `cf-`. The
+core puts the names Cloudflare documents into the list (so a new name needs a
+new Podos, not a new plugin image); a proxy that cannot delete by prefix is
+therefore as strict as one that can, and the conformance suite holds both to
+the same rule. On the edge listener the names are removed AFTER the visitor
+header was read (section 13.14).
 
 A request that carries any header whose name starts with `podos-`, in any
 case, over HTTP/1.1 or HTTP/2, is refused with 400 and reaches no backend.
@@ -864,8 +889,8 @@ runs, each second while there is traffic; nothing is sent at rest.
 ### 13.12 Rules by path (protocol 0.3)
 
 Protocol 0.3 is additive. The proxy plugin now speaks `0.3` (manifest
-`protocols = ["0.3"]`, `protocols: ["0.3"]` in `hello`). Provider plugins
-are unchanged.
+`protocols = ["0.3"]`, `protocols: ["0.3"]` in `hello`; from 0.4 the number
+is 0.4 for every plugin, section 19). Provider plugins are unchanged.
 
 **Features.** `hello` of a proxy plugin carries `features`, a list of at most
 32 names of at most 32 bytes, each once, from the closed set `exact`,
@@ -1197,6 +1222,54 @@ A plugin that must restart a worker to change a limit (a table size, a
 limit on the zones) may lose the counters of the lock, the rate and the
 requests in flight with it; the restart is counted in `reloads_last_hour`.
 
+### 13.14 The edge listener (protocol 0.4, feature `edge`)
+
+A provider plugin (section 18) brings visitors to the server from outside,
+through a tunnel, to one extra listener of the proxy: `edge`, on the provider
+bridge's gateway address, not public. It is one socket for every provider
+instance. A proxy that declares the feature `edge` in `hello` is handed it as
+the third descriptor (13.2), and gets `edge` and `hosts[].edge_peer` in the
+table (13.5). It serves the listener by six rules; the first to fail answers
+as written, and nothing of it reaches a backend.
+
+1. **The peer first.** The peer's address is compared before anything else
+   is read. A request whose `Host` is not exactly an edge host (a host with
+   `edge_peer`), or whose peer address is not that host's `edge_peer`, is
+   421. The visitor header is not read yet: a request with none is 421 too.
+   An unknown peer, an unknown host, a name a wildcard would match and a
+   host with a port are all 421. A `Host` header with a port answers 421. An
+   absolute-URI request target whose authority carries a port answers 421 or
+   400 (nginx 421 by its host map; HAProxy's parser refuses an authority that
+   differs from `Host` with 400 before any rule, as on the public
+   listeners); neither is ever served.
+2. **Only routes with backends.** A `to_daemon` route, a `plain_only` route
+   and a route without a host answer 421 on this listener. The daemon
+   backend is never reached through it (so `Podos-Client`, `Podos-Scheme` and
+   `Podos-Route`, which go only to the daemon backend, never appear here).
+3. **The visitor header.** `edge.visitor_header` must occur exactly once, as
+   one line, with one bare address: no list, no port, no brackets, no zone,
+   no folded line, no spaces, no CIDR, no leading zeros in an IPv4 octet;
+   else 400. An IPv4 address mapped into IPv6 (`::ffff:a.b.c.d`) is
+   unmapped. The address read is the client in `X-Forwarded-For` (set,
+   never appended), in the request line, in `allow` and `deny`, and in the
+   rate keys. Every name in `strip_headers` is removed after the header is
+   read, the visitor header itself among them when the core lists it; a name
+   that is not listed passes (13.6).
+4. **The request is HTTPS.** No 308 even for a host with `redirect_https`;
+   `X-Forwarded-Proto: https`, `Podos-Scheme: https`, and HSTS as on 443.
+5. **The parser's refusals hold.** Every refusal of 13.6, 13.10 and
+   section 15 applies here as on 80 and 443: ambiguous framing, `CONNECT`,
+   `podos-` names, names with an underscore, `Upgrade` other than one
+   `websocket`, an oversized head or URI. A tunnel reuses connections across
+   visitors; a desync would let one visitor prefix another's request.
+6. **An edge host is a TLS host on 80 and 443.** With a stored certificate it
+   is served as any such host; without one it is absent on 443 and port 80
+   answers 308 to `https://HOST...` (a host with `tls` `off` and
+   `redirect_https`). On port 80 a host with an `edge_peer` ALWAYS answers
+   308 to https: also when the table says `redirect_https: false`, also when
+   it has a certificate, and also when its route has `allow_plain_http`. Only
+   its `plain_only` routes (the ACME path among them) are served there.
+
 ## 14. The proxy conformance suite
 
 `sdktest.RunProxyConformance(t, sdktest.ProxyTarget{...})` runs the real
@@ -1208,7 +1281,7 @@ starts a fresh plugin.
 
 | Case | What it checks |
 |---|---|
-| `hello_and_status` | hello says 0.3 and `proxy`; the listeners are asked for; status describes the table in force |
+| `hello_and_status` | hello says 0.4 and `proxy`; the listeners are asked for; status describes the table in force |
 | `apply_rules` | `operation_id` is required; the same operation twice gives the same answer |
 | `routing_by_host_and_longest_path` | host, then the longest path prefix, on HTTP and HTTPS |
 | `unknown_host_404` | an unknown `Host` is 404 and reaches no backend |
@@ -1304,6 +1377,60 @@ HTTP/2, which is `limits.header_bytes` plus 1024, so its plugin refuses a table
 whose `header_bytes` is under 15360 (the table in force stays). The core sends
 32768. The other proxies accept `header_bytes` from 4096.
 
+**The cases of the edge listener (0.4).** `sdktest.RunProxyEdge` runs after
+the others, as `edge/...` in `RunProxyConformance`; a plugin whose manifest
+does not name the feature `edge` skips the whole group with the reason
+printed. The fake core then owns a third listener, `edge`, on `127.0.0.1`,
+and hands it over as the third descriptor. The cases connect to it FROM a
+chosen source address, with a `net.Dialer` whose `LocalAddr` is the peer: the
+loopback aliases `127.0.0.2` and `127.0.0.3` stand for two provider instances
+(any `127.0.0.0/8` address is local on Linux; a host that cannot bind one
+skips the case). The fixture has two edge hosts (one per peer), an edge host
+without a certificate, an ordinary host, a wildcard, and on the first edge
+host a `to_daemon` route, an `acme` route and a `plain_only` route. The 13
+cases: `edge_hello_declares_feature_and_listener`,
+`edge_serves_a_host_to_its_peer`,
+`edge_421_wrong_unknown_peer_unknown_host_wildcard` (rule 1: a wrong peer, an
+unknown peer, the daemon's own loopback address, an unknown host, a host that
+is not an edge host, a wildcard, a port in `Host`; each with and without a
+visitor header; and an absolute-URI target whose authority carries a port,
+which may be answered 421 or 400 and is never served),
+`edge_421_daemon_and_plain_only_routes` (rule 2), `edge_visitor_header_400`
+(rule 3: missing, empty, doubled, a list, bracketed, a port, a zone, folded,
+not an address, a CIDR, spaces, leading zeros, each 400; a bare IPv6 address
+is served. One sub-case is looser, because the edge listener refuses what
+the public listeners refuse, no more and no less: a value folded after an
+EMPTY first line, `CF-Connecting-IP:` then `\r\n 203.0.113.7`, may be
+answered 400 or served with exactly that one address as the client, which is
+what HAProxy's parser does with any such fold; nothing else passes), `edge_ipv4_mapped_address_unmapped`, `edge_address_set_not_appended`
+(the visitor's `X-Forwarded-For` lines and `X-Real-IP` never reach the
+backend; the request line's client is the visitor),
+`edge_allow_rule_reads_the_visitor` (needs the feature `address`; `allow`
+and `deny` are checked against the visitor, mapped addresses included),
+`edge_is_https_no_308_hsts` (rule 4), `edge_strip_headers_after_visitor_read`
+(every listed name removed on the edge and on 80 and 443, the visitor header
+read first, an unlisted `cf-x-new` passes everywhere),
+`edge_host_is_a_tls_host_on_80_and_443` (rule 6),
+`edge_host_with_certificate_always_308_on_80` (rule 6: an edge host WITH a
+certificate and `redirect_https` false answers 308 to `https://HOST...` on
+port 80, never reaching a backend, while its `plain_only` route is served
+there) and
+`edge_parser_refusals_hold` (rule 5: the `podos-` names, Transfer-Encoding
+with Content-Length (it follows the public case
+`transfer_encoding_with_content_length_refused`, and is not checked where a
+plugin lists that case in `Skip`, as HAProxy does), two `Host` headers of
+two different values (as `doubled_host_refused`), `CONNECT`, `Upgrade: h2c`, an
+oversized URI and header, and an underscore name dropped; each request has a
+good visitor header, so the refusal is the parser's). These are the
+refusals of 13.6, 13.10 and 15 written for this listener; the other cases
+of this section run against 80 and 443 only. `Podos-Client` and
+`Podos-Scheme` on the edge cannot be observed (rule 2) and are asserted
+absent at a service backend.
+
+`sdktest.NewFakeEdge` is a provider (section 18) that answers from a map and
+records its requests; `FakeEdge.Plugin` is a plugin that serves it, so a test
+can run a provider beside a real proxy or beside the core under test.
+
 A proxy may skip `body_limit_413` when it cannot limit a body sent in chunks
 exactly (HAProxy cannot: the limit of a chunked body is then left to the
 application). That is the only skip meant for this reason. A body with a
@@ -1348,3 +1475,106 @@ line of the list "what the proxy is told".
 - The request-line reasons `rule` and `address` are new.
 - Round 15g, still `0.3`: the feature `weights` joins the closed set; a plugin
   that names it honours `routes[].backends[].weight` as 13.5 says.
+
+## 18. The kind `provider` and the point `edge` (protocol 0.4)
+
+A provider plugin (manifest `kind = "provider"`, the kind of sections 1 to
+12) may list the extension point `edge`: it brings visitors to the server from
+outside, for example through a tunnel, to the proxy's edge listener
+(section 13.14). The first such plugin is Cloudflare. The capability is
+`edge`; the hook is `POST /hook/v0/edge/converge`. What a provider instance
+may do, with which limits, and the one request header its visitors' addresses
+come in, are in the core's own table of known providers, never in the
+manifest or in `hello`.
+
+### 18.1 One instance per connection
+
+A provider **instance** is one plugin and one connection (the server's default
+or a project's own). Each instance has its own container, its own address on
+the provider bridge, its own sockets and its own `hello`. It sees its own
+connection's settings only. An instance cannot reach another one. The
+`edge` listener tells instances apart by their source address (13.14, rule 1).
+
+### 18.2 `hello` of an instance
+
+`hello` is as in section 4 with `protocols: ["0.4"]` and
+`extension_points: ["edge"]`. The answer grants `capabilities: ["edge"]` and
+its `config` is not the manifest's flat set of fields but:
+
+| Key | Meaning |
+|---|---|
+| `settings` | object of text: the connection's non-secret values |
+| `secrets` | object of text: the secret values. Only in the FIRST `hello` of a container run; a second `hello` of the same run (the run is the container, not the socket connection) is answered without it |
+| `server_id` | 32 lower-case hex digits, the server's id. Never a secret. A restored server makes a new one |
+| `connection` | `default` or `project/NAME`: a label for words only |
+| `edge_target` | `host:port` of the edge listener, for the plugin's tunnel |
+
+`secret_fields` is always `["secrets"]`, also when `secrets` is absent. The
+SDK reads these with `Config.Settings`, `Config.Secret(name)`,
+`Config.ServerID`, `Config.Connection` and `Config.EdgeTarget`; a printed
+`Config` shows `secrets` as `[redacted]`, and every value inside it is removed
+from log lines, errors and action output (sections 3 and 5).
+
+### 18.3 Actions, and the `set` of the last line
+
+The commands of a provider (`connect`, `status`, `disconnect`) are actions
+(section 7.1). The request carries `{"action": NAME, "args": {...}}`. The
+core keeps no state for the plugin; the plugin has no key-value store for
+this. The last line of an action may therefore carry `set`:
+
+```json
+{"done": true, "set": {"account_id": "...", "tunnel_id": "..."}}
+```
+
+`set` is text to text, at most 16 entries, a key of at most 64 bytes and a
+value of at most 300. It is only on a `done` line; an error line has none. The
+core stores a key only when its table names it as a non-secret field of that
+plugin, and drops every other key. The SDK function is `sdk.SetResult(out,
+map)`, called from the action before it returns; the last call wins.
+
+### 18.4 `POST /edge/converge`
+
+```json
+{"server_id": "…", "hosts": [{"host": "app.example.com", "project": "shop", "environment": "prod"}]}
+```
+
+`hosts` is the FULL desired state of this connection (at most 2000 hosts); the
+instance makes the provider hold exactly these and nothing else Podos made
+for this server id. The core sends only hosts that its project uses this
+connection for and is allowed to (the core's own rules), never a wildcard,
+the server's own name, the registry's or a host whose TLS mode is not `auto`.
+Deadline 120 seconds. The answer:
+
+```json
+{"hosts": [{"host": "app.example.com", "kind": "edge", "detail": "tunnel and record in place"}]}
+```
+
+| `kind` | Meaning |
+|---|---|
+| `edge` | the host is served through the edge |
+| `outside` | a record of that name exists that is not ours; nothing was changed |
+| `pending` | work is under way; the core asks again |
+| `refused` | the provider cannot serve the host; `error` says why |
+
+`detail` and `error` are text of at most 300 bytes, without secrets. An answer
+for a host that was not asked, and a `kind` outside the list, are dropped by
+the core. The call is repeatable; an answer never makes the core remove a
+working path (the core's rules).
+
+## 19. Changes from 0.3
+
+- One version number: every plugin, provider or proxy, speaks `0.4`
+  (`sdk.ProtocolVersion`; `sdk.ProxyProtocol` is gone). A plugin that says
+  `0.1`, `0.2` or `0.3` is refused with `unsupported_version`. There are no
+  conversions.
+- New extension point and capability `edge` (provider kind), hook
+  `POST /edge/converge`, the instance's `hello` config (section 18).
+- The action request carries `action`; the last line of an action is
+  `{"done": true, "set": {...}}` or `{"error": "text", "code": "..."}` (the
+  error is text, no longer an object); a line is at most 300 bytes for the
+  core (section 7.1, 18.3).
+- Proxy plugins: the feature `edge`, `listeners.sock` may carry a third name
+  `edge`, the table has `edge` and `hosts[].edge_peer` (sections 13.2, 13.5,
+  13.14).
+- `strip_headers` is a list of names applied on every listener, never a
+  prefix; an unlisted `cf-*` name passes (section 13.6).

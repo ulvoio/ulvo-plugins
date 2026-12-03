@@ -31,6 +31,7 @@ func RunProxyConformance(t *testing.T, tg ProxyTarget) {
 	t.Run("rules3", func(t *testing.T) { RunProxyRules3(t, tg) })
 	t.Run("weights", func(t *testing.T) { RunProxyWeights(t, tg) })
 	t.Run("fixhap", func(t *testing.T) { runProxyCases(t, tg, proxyFixHapCases) })
+	t.Run("edge", func(t *testing.T) { RunProxyEdge(t, tg) })
 }
 
 // ProxyConformanceCases lists the names of the cases of RunProxyConformance.
@@ -80,9 +81,9 @@ func caseHelloAndStatus(t *testing.T, f *pfx) {
 	b := newBackend(t, "a", nil)
 	tbl := f.apply(f.table(nil, rt("r-1", "app.example.com", "/", b)))
 	hs := f.core.Hellos()
-	if len(hs) != 1 || len(hs[0].Protocols) != 1 || hs[0].Protocols[0] != sdk.ProxyProtocol ||
+	if len(hs) != 1 || len(hs[0].Protocols) != 1 || hs[0].Protocols[0] != sdk.ProtocolVersion ||
 		len(hs[0].ExtensionPoints) != 1 || hs[0].ExtensionPoints[0] != sdk.ExtProxy {
-		t.Fatalf("hello must say protocols [0.3] and extension_points [proxy], got %+v", hs)
+		t.Fatalf("hello must say protocols [0.4] and extension_points [proxy], got %+v", hs)
 	}
 	if f.core.ListenerHandoffs() < 1 {
 		t.Fatalf("the plugin never asked for the listeners")

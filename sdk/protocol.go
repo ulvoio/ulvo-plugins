@@ -1,4 +1,4 @@
-// Package sdk is the Podos plugin SDK for protocol 0.1: the wire types, a
+// Package sdk is the Podos plugin SDK for protocol 0.4: the wire types, a
 // client for the plugin API on core.sock, and a small runtime (Run) that
 // serves the hooks on plugin.sock. The specification is PROTOCOL.md.
 //
@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// ProtocolVersion is the protocol version this SDK speaks.
-const ProtocolVersion = "0.1"
+// ProtocolVersion is the one protocol version of the whole SDK, for provider
+// and proxy plugins alike (PROTOCOL.md, "Changes from 0.3").
+const ProtocolVersion = "0.4"
 
 // Wire constants (protocol section 3).
 const (
@@ -37,7 +38,11 @@ const (
 	ExtCertificates    = "certificates"
 	ExtIngressPolicy   = "ingress-policy"
 	ExtFirewallSources = "firewall-sources"
+	// ExtEdge is the point of a provider that brings visitors to the proxy's
+	// edge listener (protocol 0.4, edge.go).
+	ExtEdge = "edge"
 
+	CapEdge            = "edge"
 	CapDNS             = "dns"
 	CapCertificates    = "certificates"
 	CapIngressPolicy   = "ingress-policy"
@@ -295,16 +300,4 @@ func (a *Args) UnmarshalJSON(b []byte) error {
 	}
 	*a = out
 	return nil
-}
-
-// ActionRequest is the body of the action hook (section 7.1).
-type ActionRequest struct {
-	Args Args `json:"args"`
-}
-
-// actionLine is the last line of the streamed answer of an action:
-// {"done": true} or {"error": ...}.
-type actionLine struct {
-	Done  bool   `json:"done,omitempty"`
-	Error *Error `json:"error,omitempty"`
 }

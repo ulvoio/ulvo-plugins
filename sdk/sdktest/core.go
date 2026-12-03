@@ -137,9 +137,6 @@ func NewCore(t testing.TB, opts Options) *Core {
 	isProxy := slices.Contains(opts.Manifest.ExtensionPoints, sdk.ExtProxy)
 	if len(opts.Speaks) == 0 {
 		opts.Speaks = []string{sdk.ProtocolVersion}
-		if isProxy {
-			opts.Speaks = []string{sdk.ProxyProtocol}
-		}
 	}
 	if opts.ConfigVersion == 0 {
 		opts.ConfigVersion = 1

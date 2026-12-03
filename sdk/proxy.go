@@ -19,9 +19,14 @@ import (
 
 // Protocol and names.
 const (
-	ProxyProtocol = "0.3"
-	ExtProxy      = "proxy"
-	CapProxy      = "proxy"
+	// The protocol version is ProtocolVersion (0.4), one for the whole SDK.
+	ExtProxy = "proxy"
+	CapProxy = "proxy"
+
+	// ListenerEdge is the name of the third listener (protocol 0.4), always
+	// last in ListenerNames; FeatureEdge is the feature that makes the core
+	// send it and ProxyHost.EdgePeer.
+	ListenerEdge = "edge"
 
 	// Hooks (the core calls the plugin).
 	HookApply  = "/hook/v0/proxy/apply"  // POST, ProxyTable in, ProxyApplied out
@@ -70,7 +75,7 @@ const (
 // ListenerNames is the one line the core writes on ListenersSocket; the
 // descriptors follow in the same order.
 type ListenerNames struct {
-	Names []string `json:"names"` // "http", "https"
+	Names []string `json:"names"` // "http", "https" and, with feature "edge", "edge" (always last)
 }
 
 // Table is the body of the apply hook: everything the proxy serves.
@@ -91,6 +96,16 @@ type ProxyTable struct {
 	// sent. A record holds a key and hashes, never a password: it is kept out of
 	// every log, error and refusal text.
 	Auth []ProxyAuthRecord `json:"auth,omitempty"`
+	// Edge is set when the listener "edge" exists (protocol 0.4, feature
+	// "edge").
+	Edge *ProxyEdge `json:"edge,omitempty"`
+}
+
+// ProxyEdge describes the edge listener (the core's wire type Edge).
+type ProxyEdge struct {
+	// VisitorHeader is the one request header the visitor's address is read
+	// from on the edge listener (lower case), from the provider's table entry.
+	VisitorHeader string `json:"visitor_header"`
 }
 
 // ProxyAuthRecord is one password on the wire (round 15f-2).
@@ -169,6 +184,10 @@ type ProxyHost struct {
 	// Authorization is then removed toward the application on every route of
 	// the host (feature "password", round 15f-2).
 	StripBasic bool `json:"strip_basic,omitempty"`
+	// EdgePeer, when set, makes the host an edge host: it is served on the
+	// edge listener to a connection whose peer address is exactly this IPv4
+	// address, and to no other. Never set on a wildcard (protocol 0.4).
+	EdgePeer string `json:"edge_peer,omitempty"`
 }
 
 // Route is one host and path prefix. It has Backends or ToDaemon, never both.
@@ -314,6 +333,10 @@ const (
 	// weight/sum (weights 1 to 256); a weight change needs no reload and
 	// touches no open connection (PROTOCOL.md 13.5).
 	FeatureWeights = "weights"
+	// FeatureEdge (protocol 0.4): the proxy serves the edge listener by the
+	// six rules of PROTOCOL.md 13.14. The core sends ProxyTable.Edge,
+	// ProxyHost.EdgePeer and the listener "edge" only to a proxy that names it.
+	FeatureEdge = "edge"
 )
 
 // Status is the answer of the status hook.
@@ -399,7 +422,7 @@ func Listeners(ctx context.Context) ([]Listener, error) {
 	return ListenersIn(ctx, dir)
 }
 
-// maxListeners bounds what ListenersIn accepts; the core hands over two.
+// maxListeners bounds what ListenersIn accepts; the core hands over two or three.
 const maxListeners = 8
 
 // ListenersIn is Listeners for the plugin directory dir.

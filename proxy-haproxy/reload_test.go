@@ -45,8 +45,15 @@ type rig struct {
 }
 
 // newRig starts the adapter with the real HAProxy and a table of one host.
-func newRig(t *testing.T, headerBytes int) *rig {
+func newRig(t *testing.T, headerBytes int) *rig { return newRigFeatures(t, headerBytes, nil) }
+
+// newRigFeatures is newRig with the manifest's features changed by tweak
+// (the edge listener exists only for a manifest that names the feature "edge").
+func newRigFeatures(t *testing.T, headerBytes int, tweak func(features []string) []string) *rig {
 	tg := target(t)
+	if tweak != nil {
+		tg.Manifest.Features = tweak(append([]string{}, tg.Manifest.Features...))
+	}
 	bin := os.Getenv("PODOS_PROXY_BIN")
 	if bin == "" {
 		bin = "/usr/local/sbin/haproxy"

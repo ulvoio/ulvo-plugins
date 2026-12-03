@@ -1,0 +1,44 @@
+kind = "provider"
+name = "cloudflare"
+version = "0.1.0"
+description = "Cloudflare Tunnel: brings visitors to the proxy's edge listener, with a proxied CNAME and a route per host"
+protocols = ["0.4"]
+extension_points = ["edge"]
+capabilities = ["edge"]
+egress = ["api.cloudflare.com", "region1.v2.argotunnel.com", "region2.v2.argotunnel.com"]
+
+[resources]
+memory = "52M"
+cpus = 0.25
+
+[[config]]
+name = "api_token"
+type = "secret"
+label = "API token"
+description = "Token with Account: Cloudflare Tunnel: Edit, Zone: DNS: Edit and Zone: Zone: Read."
+required = true
+
+[[config]]
+name = "tunnel"
+type = "bool"
+label = "Use a tunnel"
+description = "Bring visitors through a Cloudflare Tunnel run in this container."
+default = true
+
+[[config]]
+name = "account_id"
+type = "string"
+label = "Account id"
+description = "Needed only when the token sees zones of more than one account."
+
+[[action]]
+name = "connect"
+description = "Verify the token, list the zones and make the tunnel."
+
+[[action]]
+name = "status"
+description = "Show the token, the zones, the tunnel, its connections and the last error."
+
+[[action]]
+name = "disconnect"
+description = "Remove the records, routes and tunnel that Podos made at Cloudflare."

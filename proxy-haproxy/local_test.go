@@ -92,12 +92,19 @@ func (g *lrig) status() sdk.ProxyStatus {
 
 func (g *lrig) get(path string, hdr ...string) (int, string) {
 	g.t.Helper()
+	return g.getWithin(20*time.Second, path, hdr...)
+}
+
+// getWithin is get with the client's own time limit, for a request that has to
+// outlive a long step of a test.
+func (g *lrig) getWithin(limit time.Duration, path string, hdr ...string) (int, string) {
+	g.t.Helper()
 	req, _ := http.NewRequest("GET", "http://"+g.core.HTTPAddr()+path, nil)
 	req.Host = "l.test"
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
-	c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	c := &http.Client{Timeout: limit, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, err.Error()
@@ -350,6 +357,11 @@ func TestLocalBusyChurnKeepsTheLimit(t *testing.T) {
 	fast, _ := backendOK(t, "fast", nil)
 	held := route("r-held", "/held", slow)
 	held.MaxRequests = &sdk.ProxyInFlight{ID: "r-0000000000000001", Requests: 1}
+	// The held request must outlive the churn (40 s and more on a slow server):
+	// neither the route's response timeout (30 s by default here) nor the test
+	// client's own limit (20 s) may end it, or the slot is free for a good reason
+	// (finding 38 was this test's own clock, not a lost limit).
+	held.ResponseTimeoutSeconds = 300
 	build := func(round int) sdk.ProxyTable {
 		rs := []sdk.ProxyRoute{route("r-root", "/", fast), held}
 		for i := 0; i < 256; i++ {
@@ -361,7 +373,7 @@ func TestLocalBusyChurnKeepsTheLimit(t *testing.T) {
 	}
 	g.apply(build(0))
 	done := make(chan int, 1)
-	go func() { c, _ := g.get("/held"); done <- c }()
+	go func() { c, _ := g.getWithin(5*time.Minute, "/held"); done <- c }()
 	waitFor(t, 10*time.Second, "the held request to be in", func() bool {
 		return slowHits.Load() == 1
 	})

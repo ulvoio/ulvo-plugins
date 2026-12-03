@@ -1,0 +1,8 @@
+*
+!go.mod
+!go.sum
+!sdk
+!internal
+!cloudflare/cmd
+!cloudflare/licenses
+!cloudflare/podos-plugin.toml

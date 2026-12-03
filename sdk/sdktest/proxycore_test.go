@@ -37,7 +37,7 @@ func stubCore(t *testing.T) (*Core, *stubProxy) {
 func TestProxyHelloIs02(t *testing.T) {
 	core, _ := stubCore(t)
 	h := core.Hellos()
-	if len(h) != 1 || h[0].Protocols[0] != "0.3" || h[0].ExtensionPoints[0] != "proxy" {
+	if len(h) != 1 || h[0].Protocols[0] != "0.4" || h[0].ExtensionPoints[0] != "proxy" {
 		t.Fatalf("hello: %+v", h)
 	}
 }

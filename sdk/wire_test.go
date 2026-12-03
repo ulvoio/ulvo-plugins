@@ -11,9 +11,31 @@ import (
 	"github.com/podos-org/podos-plugins/sdk"
 )
 
-func TestProxyProtocolIsZeroDotThree(t *testing.T) {
-	if sdk.ProxyProtocol != "0.3" {
-		t.Fatal(sdk.ProxyProtocol)
+func TestProtocolIsZeroDotFour(t *testing.T) {
+	if sdk.ProtocolVersion != "0.4" {
+		t.Fatal(sdk.ProtocolVersion)
+	}
+}
+
+// The edge fields of wire 0.4 have the names the core's wire package uses.
+func TestEdgeWireNames(t *testing.T) {
+	b := mustJSON(t, sdk.ProxyTable{Edge: &sdk.ProxyEdge{VisitorHeader: "cf-connecting-ip"}, Hosts: []sdk.ProxyHost{{Host: "a.example.com", EdgePeer: "10.1.0.2"}}})
+	for _, want := range []string{`"edge":{"visitor_header":"cf-connecting-ip"}`, `"edge_peer":"10.1.0.2"`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("missing %s in %s", want, b)
+		}
+	}
+	b = mustJSON(t, sdk.ProxyTable{})
+	if strings.Contains(string(b), `"edge"`) {
+		t.Fatalf("edge must be absent without the listener: %s", b)
+	}
+	b = mustJSON(t, sdk.EdgeRequest{ServerID: "s", Hosts: []sdk.EdgeHost{{Host: "h", Project: "p", Environment: "e"}}})
+	if string(b) != `{"server_id":"s","hosts":[{"host":"h","project":"p","environment":"e"}]}` {
+		t.Fatal(string(b))
+	}
+	b = mustJSON(t, sdk.ActionLine{Done: true, Set: map[string]string{"tunnel_id": "t"}})
+	if string(b) != `{"done":true,"set":{"tunnel_id":"t"}}` {
+		t.Fatal(string(b))
 	}
 }
 

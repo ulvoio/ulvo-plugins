@@ -130,10 +130,10 @@ func target(t *testing.T) sdktest.ProxyTarget {
 			"no_version_in_server_or_error_pages": "nginx names itself in \"Server: nginx\" (no version) and in the error pages it makes itself before a server is chosen; only the headers-more module or an own build would change that",
 			"server_and_powered_by_removed":       "nginx always sends its own \"Server: nginx\" (no version); the application's Server and X-Powered-By are removed, but removing nginx's own needs the third-party headers-more module, which the official image does not have",
 		},
-		Manifest: sdktest.Manifest{Name: "proxy-nginx", Version: "0.1.0", Protocols: []string{"0.3"},
+		Manifest: sdktest.Manifest{Name: "proxy-nginx", Version: "0.1.0", Protocols: []string{"0.4"},
 			ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"},
 			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights"}},
+				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge"}},
 		Start: func(t testing.TB, dir string) func() {
 			work, err := os.MkdirTemp("", "pn")
 			if err != nil {

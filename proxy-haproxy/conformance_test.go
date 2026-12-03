@@ -41,10 +41,10 @@ func target(t *testing.T) sdktest.ProxyTarget {
 			"body_limit_at_mebibyte_sizes/chunked_over_limit": "the same gap as body_limit_413: a chunked body over the limit is let through; every other check of the case (Content-Length, chunked within the limit, 308, 404) holds",
 			"transfer_encoding_with_content_length_refused":   "HAProxy 3.4.8 lets Transfer-Encoding win and drops Content-Length (trial Q1); the request is not smuggled, and the SDK suite (sdk/sdktest) has no replacement case for it yet",
 		},
-		Manifest: sdktest.Manifest{Name: "proxy-haproxy", Version: "0.1.0", Protocols: []string{"0.3"},
+		Manifest: sdktest.Manifest{Name: "proxy-haproxy", Version: "0.1.0", Protocols: []string{"0.4"},
 			ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"},
 			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights"}},
+				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge"}},
 		Control: func(dir string) sdktest.ProxyTestControl {
 			if os.Getenv("PODOS_PROXY_EXE") != "" && !exeHasHooks(exe) {
 				return nil // the image's adapter is a product build: no fault hooks

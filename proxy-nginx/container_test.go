@@ -76,7 +76,7 @@ func TestContainerDemo(t *testing.T) {
 		t.Skip("PODOS_BUNDLE, PODOS_NETNS and HOSTIP are not set")
 	}
 	core := sdktest.NewCore(t, sdktest.Options{Manifest: sdktest.Manifest{Name: "proxy-nginx", Version: "0.1.0",
-		Protocols: []string{"0.3"}, ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"}}})
+		Protocols: []string{"0.4"}, ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"}}})
 	dir := core.Dir()
 	_ = filepath.Walk(dir, func(p string, _ os.FileInfo, _ error) error { return os.Chmod(p, 0o777) })
 

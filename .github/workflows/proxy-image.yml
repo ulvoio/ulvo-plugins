@@ -2,7 +2,8 @@ name: proxy-image
 
 # Builds, tests, scans, publishes and signs the plugin image of every proxy-*
 # folder that has a Dockerfile (proxy-nginx, proxy-haproxy: a new folder needs
-# no change here).
+# no change here) and of the provider plugin folder cloudflare (same Dockerfile
+# rules, its own test step).
 #
 # What each folder's Dockerfile must give (build context: the repository root):
 #   - every FROM pinned BY DIGEST (golang for the adapter, and the project's
@@ -32,6 +33,7 @@ on:
     branches: [main]
     paths:
       - 'proxy-*/**'
+      - 'cloudflare/**'
       - 'sdk/**'
       - 'internal/**'
       - 'tools/**'
@@ -42,6 +44,7 @@ on:
     branches: [main]
     paths:
       - 'proxy-*/**'
+      - 'cloudflare/**'
       - 'sdk/**'
       - 'internal/**'
       - 'tools/**'
@@ -83,10 +86,10 @@ jobs:
         id: find
         run: |
           list=""
-          for d in proxy-*/; do
+          for d in proxy-*/ cloudflare/; do
             d="${d%/}"
             [ -f "${d}/Dockerfile" ] || continue
-            printf '%s' "${d}" | grep -Eq '^proxy-[a-z0-9-]+$' || { echo "bad folder name ${d}" >&2; exit 1; }
+            printf '%s' "${d}" | grep -Eq '^(proxy-[a-z0-9-]+|cloudflare)$' || { echo "bad folder name ${d}" >&2; exit 1; }
             list="${list}\"${d}\","
           done
           echo "proxies=[${list%,}]" >> "${GITHUB_OUTPUT}"
@@ -169,7 +172,15 @@ jobs:
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "local/${PROXY}:test"
 
       - name: Conformance and hardening tests against the image's own proxy
+        if: ${{ matrix.proxy != 'cloudflare' }}
         run: sh tools/test-image.sh "${PROXY}" "${ARCH}" "local/${PROXY}:test"
+
+      # The provider plugin has no proxy to test: its tests run against a fake
+      # Cloudflare and a stub cloudflared, on the runner (the real cloudflared
+      # of the image is checked by hand on a real zone).
+      - name: Provider plugin tests (fake Cloudflare, stub cloudflared)
+        if: ${{ matrix.proxy == 'cloudflare' }}
+        run: go test -race -count=1 ./cloudflare/...
 
       - name: Keep the SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

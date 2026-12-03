@@ -92,6 +92,9 @@ func (b *testBackend) lastURI() string {
 // rigListen is where the rig's sockets are bound.
 var rigListen = "[::]:0"
 
+// rigEdge gives the next rig a third socket, the edge listener, on 127.0.0.1.
+var rigEdge = false
+
 // rigZone is the size of the routes dictionary of the next rig; "" is the real one.
 var rigZone = ""
 
@@ -101,6 +104,7 @@ type rig struct {
 	p        *proxy
 	dir      string
 	port     int
+	edgePort int // the edge listener's port when rigEdge was set, else 0
 	lines    chan map[string]any
 	backends map[string]*testBackend
 	stop     chan struct{}
@@ -127,9 +131,13 @@ func newRig(t *testing.T, tbl sdk.ProxyTable, backends map[string]*testBackend) 
 	}
 	var specs []listenSpec
 	var files []*os.File
-	port := 0
-	for i := range 2 {
-		l, err := net.Listen("tcp", rigListen)
+	port, edgePort := 0, 0
+	for i := range 2 + b2i(rigEdge) {
+		addr := rigListen
+		if i == 2 {
+			addr = "127.0.0.1:0"
+		}
+		l, err := net.Listen("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,12 +145,15 @@ func newRig(t *testing.T, tbl sdk.ProxyTable, backends map[string]*testBackend) 
 		if i == 0 {
 			port = int(ap.Port())
 		}
+		if i == 2 {
+			edgePort = int(ap.Port())
+		}
 		f, err := l.(*net.TCPListener).File()
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = l.Close()
-		specs = append(specs, listenSpec{Addr: ap, TLS: i == 1})
+		specs = append(specs, listenSpec{Addr: ap, TLS: i == 1, Edge: i == 2})
 		files = append(files, f)
 	}
 	cp, err := confFor(dir, module, specs, tbl)
@@ -163,7 +174,7 @@ func newRig(t *testing.T, tbl sdk.ProxyTable, backends map[string]*testBackend) 
 		t.Fatal(err)
 	}
 	_ = os.Chmod(sock, 0o666)
-	r := &rig{t: t, dir: dir, port: port, lines: make(chan map[string]any, 4096), backends: backends, stop: make(chan struct{})}
+	r := &rig{t: t, dir: dir, port: port, edgePort: edgePort, lines: make(chan map[string]any, 4096), backends: backends, stop: make(chan struct{})}
 	go func() {
 		buf := make([]byte, 16<<10)
 		for {
@@ -235,15 +246,28 @@ type reply struct {
 // do sends one request as written and returns the answer and the access line.
 func (r *rig) do(method, target, host, peer string, hdr map[string]string, body int) reply {
 	r.t.Helper()
+	return r.doOn(r.port, method, target, host, peer, hdr, body)
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// doOn is do on the socket with the given port (r.edgePort: the edge listener).
+func (r *rig) doOn(port int, method, target, host, peer string, hdr map[string]string, body int) reply {
+	r.t.Helper()
 	for len(r.lines) > 0 {
 		<-r.lines
 	}
 	var d net.Dialer
-	addr := fmt.Sprintf("127.0.0.1:%d", r.port)
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	pa := netip.MustParseAddr(peer)
 	switch {
 	case pa.Is6() && !pa.Is4In6():
-		addr = fmt.Sprintf("[::1]:%d", r.port)
+		addr = fmt.Sprintf("[::1]:%d", port)
 		d.LocalAddr = &net.TCPAddr{IP: pa.AsSlice()}
 	default:
 		d.LocalAddr = &net.TCPAddr{IP: pa.Unmap().AsSlice()}

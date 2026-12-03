@@ -1,7 +1,7 @@
 name = "example-dns"             # [a-z][a-z0-9-]{1,30}; also the top-level command `podos example-dns`
 version = "0.1.0"                # semantic version
 description = "Example plugin: DNS records in an in-memory fake provider"
-protocols = ["0.1"]
+protocols = ["0.4"]
 extension_points = ["dns"]
 capabilities = ["dns"]
 egress = []                      # hosts the plugin talks to; shown at install

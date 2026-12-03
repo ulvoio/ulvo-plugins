@@ -169,6 +169,13 @@ func (c *Core) DNSConverge(ctx context.Context, req sdk.ConvergeRequest) (sdk.Co
 	return out, err
 }
 
+// EdgeConverge calls POST /hook/v0/edge/converge (protocol 0.4).
+func (c *Core) EdgeConverge(ctx context.Context, req sdk.EdgeRequest) (sdk.EdgeResponse, error) {
+	var out sdk.EdgeResponse
+	err := c.call(ctx, "POST", "/edge/converge", req, &out)
+	return out, err
+}
+
 // Sign calls POST /hook/v0/certificates/sign.
 func (c *Core) Sign(ctx context.Context, req sdk.SignRequest) (sdk.SignResponse, error) {
 	var out sdk.SignResponse
@@ -181,54 +188,64 @@ func (c *Core) Sign(ctx context.Context, req sdk.SignRequest) (sdk.SignResponse,
 // A stream that ends with neither {"done": true} nor an error line is an
 // error too.
 func (c *Core) Action(ctx context.Context, name string, args map[string]string) ([]string, error) {
+	lines, _, err := c.ActionResult(ctx, name, args)
+	return lines, err
+}
+
+// ActionResult is Action that also returns the "set" map of the last line
+// (protocol 0.4; nil when there is none).
+func (c *Core) ActionResult(ctx context.Context, name string, args map[string]string) ([]string, map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	b, err := json.Marshal(sdk.ActionRequest{Args: args})
+	b, err := json.Marshal(sdk.ActionRequest{Action: name, Args: args})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req, err := c.newHookRequest(ctx, "POST", sdk.HookPrefix+"/action/"+name, nil, bytes.NewReader(b))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := c.hookClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, sdk.MaxBodyBytes+1))
-		return nil, c.recordError(&RawResponse{Status: resp.StatusCode, Header: resp.Header, Body: data})
+		return nil, nil, c.recordError(&RawResponse{Status: resp.StatusCode, Header: resp.Header, Body: data})
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "application/x-ndjson" {
-		return nil, fmt.Errorf("sdktest: a streamed answer must have Content-Type application/x-ndjson, got %q", ct)
+		return nil, nil, fmt.Errorf("sdktest: a streamed answer must have Content-Type application/x-ndjson, got %q", ct)
 	}
 	var lines []string
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), sdk.MaxBodyBytes)
 	for sc.Scan() {
+		// sdk.ActionLine with Line a pointer, so that an empty line is kept.
 		var l struct {
-			Line  *string    `json:"line"`
-			Done  bool       `json:"done"`
-			Error *sdk.Error `json:"error"`
+			sdk.ActionLine
+			Line *string `json:"line"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
-			return lines, fmt.Errorf("sdktest: stream line is not JSON: %w", err)
+			return lines, nil, fmt.Errorf("sdktest: stream line is not JSON: %w", err)
 		}
 		switch {
-		case l.Error != nil:
+		case l.Error != "":
+			e := sdk.Error{Code: l.Code, Message: l.Error}
 			c.mu.Lock()
-			c.hookErrs = append(c.hookErrs, *l.Error)
+			c.hookErrs = append(c.hookErrs, e)
 			c.mu.Unlock()
-			return lines, l.Error
+			return lines, nil, &e
 		case l.Done:
-			return lines, nil
+			return lines, l.Set, nil
+		case l.Set != nil:
+			return lines, nil, errors.New("sdktest: set without done")
 		case l.Line != nil:
 			lines = append(lines, *l.Line)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return lines, err
+		return lines, nil, err
 	}
-	return lines, errors.New("sdktest: stream ended without done or error")
+	return lines, nil, errors.New("sdktest: stream ended without done or error")
 }

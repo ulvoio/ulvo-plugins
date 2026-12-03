@@ -41,7 +41,8 @@ type proxyCert struct {
 
 type proxyState struct {
 	httpLn, httpsLn *net.TCPListener
-	dual            bool // the listeners are dual-stack (see startProxy)
+	edgeLn          *net.TCPListener // protocol 0.4: only when the manifest names the feature "edge"
+	dual            bool             // the listeners are dual-stack (see startProxy)
 	lsock           net.Listener
 	firstApply      chan struct{} // closed when the first apply is sent
 	firstOnce       atomic.Bool
@@ -85,6 +86,16 @@ func (c *Core) startProxy() {
 		return ln
 	}
 	px.httpLn, px.httpsLn = listen(), listen()
+	if contains(c.opts.Manifest.Features, sdk.FeatureEdge) {
+		// The gateway address in production, IPv4 only: the cases connect
+		// from loopback aliases (127.0.0.2, 127.0.0.3) as the providers' peers.
+		eln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatalf("sdktest: listen: %v", err)
+		}
+		px.edgeLn = eln
+		t.Cleanup(func() { _ = eln.Close() })
+	}
 	ln, err := net.Listen("unix", c.dir+"/"+sdk.ListenersSocket)
 	if err != nil {
 		t.Fatalf("sdktest: listen: %v", err)
@@ -123,7 +134,12 @@ func (c *Core) serveListeners() {
 			uc := conn.(*net.UnixConn)
 			var fds []int
 			var files []interface{ Close() error }
-			for _, ln := range []*net.TCPListener{c.px.httpLn, c.px.httpsLn} {
+			names := []string{"http", "https"}
+			lns := []*net.TCPListener{c.px.httpLn, c.px.httpsLn}
+			if c.px.edgeLn != nil {
+				names, lns = append(names, sdk.ListenerEdge), append(lns, c.px.edgeLn)
+			}
+			for _, ln := range lns {
 				f, err := ln.File()
 				if err != nil {
 					return
@@ -136,7 +152,7 @@ func (c *Core) serveListeners() {
 					_ = f.Close()
 				}
 			}()
-			line, _ := json.Marshal(sdk.ListenerNames{Names: []string{"http", "https"}})
+			line, _ := json.Marshal(sdk.ListenerNames{Names: names})
 			_ = uc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, _, err := uc.WriteMsgUnix(append(line, '\n'), syscall.UnixRights(fds...), nil); err == nil {
 				c.mu.Lock()
@@ -152,6 +168,15 @@ func (c *Core) HTTPAddr() string { return c.dialAddr(c.px.httpLn, false) }
 
 // HTTPSAddr is the IPv4 address to dial the "https" listener.
 func (c *Core) HTTPSAddr() string { return c.dialAddr(c.px.httpsLn, false) }
+
+// EdgeAddr is the IPv4 address to dial the "edge" listener (protocol 0.4); ""
+// when the manifest does not name the feature "edge".
+func (c *Core) EdgeAddr() string {
+	if c.px.edgeLn == nil {
+		return ""
+	}
+	return c.dialAddr(c.px.edgeLn, false)
+}
 
 // HTTPAddr6 and HTTPSAddr6 are the IPv6 loopback addresses of the listeners;
 // they work only where HasIPv6 is true.

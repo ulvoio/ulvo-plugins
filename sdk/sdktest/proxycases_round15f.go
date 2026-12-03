@@ -92,7 +92,7 @@ func (f *pfx) needFeatures(t *testing.T, want ...string) {
 	}
 }
 
-// caseRulesFeaturesHello: the hello speaks 0.3, declares every feature of
+// caseRulesFeaturesHello: the hello speaks 0.4, declares every feature of
 // pathrule.Features (each once) and the manifest's [proxy] features list the
 // same names; a table with visitor_address_header and an address rule is
 // refused as a whole.
@@ -102,8 +102,8 @@ func caseRulesFeaturesHello(t *testing.T, f *pfx) {
 		t.Fatalf("want one hello, got %d", len(hs))
 	}
 	h := hs[0]
-	if len(h.Protocols) != 1 || h.Protocols[0] != "0.3" {
-		t.Errorf("hello protocols %v, want [0.3]", h.Protocols)
+	if len(h.Protocols) != 1 || h.Protocols[0] != "0.4" {
+		t.Errorf("hello protocols %v, want [0.4]", h.Protocols)
 	}
 	got := slices.Clone(h.Features)
 	sort.Strings(got)

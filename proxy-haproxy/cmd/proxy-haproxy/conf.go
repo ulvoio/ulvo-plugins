@@ -15,6 +15,7 @@ import (
 type listenSpec struct {
 	Addr netip.AddrPort
 	TLS  bool
+	Edge bool // the third socket (round 14a): plain HTTP from a provider's tunnel
 }
 
 // layout says where every file of the generated configuration lives. Dir is
@@ -75,9 +76,13 @@ var (
 	// route's auth id) in the union step, so a password is in force at the
 	// commit that a route names it (the order of a route that loses one is the
 	// reverse of a harmless 503: the record goes first, then the line that names it).
-	perIDMaps   = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck", "glen"}
-	routingAdd  = []string{"exact80", "exact443", "route80", "route443", "acme", "guard", "hosts"}
-	routingDrop = []string{"route80", "route443", "exact80", "exact443", "acme", "guard", "hosts"}
+	perIDMaps = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck", "glen"}
+	// Round 14a: the edge listener's route maps (routeedge, exactedge) and the
+	// map of "PEER|HOST" (edge). A host becomes servable on the edge when its
+	// line in edge is added, which is the LAST add; it stops being servable with
+	// the FIRST drop. A change of a host's peer is such a pair of lines.
+	routingAdd  = []string{"exact80", "exact443", "exactedge", "route80", "route443", "routeedge", "acme", "guard", "hosts", "edge"}
+	routingDrop = []string{"edge", "route80", "route443", "routeedge", "exact80", "exact443", "exactedge", "acme", "guard", "hosts"}
 	mapNames    = slices.Concat(perIDMaps, routingAdd)
 )
 
@@ -208,16 +213,28 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	w("%s{ var(txn.dk) -m found } { var(txn.to) -m int ge %d }\n\n", long, tunnelLongSeconds*1000)
 	stickTables(&b)
 	for _, s := range ls {
-		if s.TLS {
+		if s.TLS || s.Edge {
 			continue
 		}
-		m.frontend(&b, l, "http", fmt.Sprintf("bind fd@3 # %s", s.Addr), false)
+		m.frontend(&b, l, "http", fmt.Sprintf("bind fd@3 # %s", s.Addr), false, false)
 	}
 	for _, s := range ls {
 		if !s.TLS {
 			continue
 		}
-		m.frontend(&b, l, "https", fmt.Sprintf("bind fd@4 ssl crt-list %s strict-sni alpn h2,http/1.1 # %s", l.crtList(), s.Addr), true)
+		m.frontend(&b, l, "https", fmt.Sprintf("bind fd@4 ssl crt-list %s strict-sni alpn h2,http/1.1 # %s", l.crtList(), s.Addr), true, false)
+	}
+	for _, s := range ls {
+		if !s.Edge {
+			continue
+		}
+		// plain HTTP, no accept-proxy: the peer is the socket's own (rule S5)
+		bind := fmt.Sprintf("bind fd@5 # %s", s.Addr)
+		if m.EdgeHeader == "" {
+			edgeMinimal(&b, bind)
+		} else {
+			m.frontend(&b, l, "https", bind, true, true)
+		}
 	}
 	w("backend daemon from routes\n    server daemon %s\n\n", m.Daemon)
 	f.Head = b.String()
@@ -250,10 +267,17 @@ func weightArg(w int) string {
 
 // frontend writes one public frontend. The rules are in the order of the
 // design: the podos- refusal is the first of both frontends.
-func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls bool) {
+//
+// edge (round 14a, edge.go) is the third listener: it is a TLS host's request
+// (scheme https, no 308, HSTS) on plain HTTP, with the three rules of edge.go
+// switched on at the places marked below. Everything else is shared.
+func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls, edge bool) {
 	w := func(format string, a ...any) { fmt.Fprintf(b, format, a...) }
 	r := func(rule string) { w("    %s\n", rule) }
 	name := "fe_" + scheme
+	if edge {
+		name = "fe_edge"
+	}
 	// len 8192: HAProxy documents 80 to 65535 for a log's length (checked on
 	// 3.4.8 only when the real proxy runs). The header captures come before
 	// every http-request rule: they are the slots 0 and 1 of the log format.
@@ -289,6 +313,20 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	r(ret(400, "bad request", `if { req.fhdr_cnt(upgrade) eq 1 } !{ req.fhdr(upgrade) -m str -i websocket }`))
 	// HAProxy drops an "Upgrade: h2c" itself; the header that goes with it is the trace
 	r(ret(400, "bad request", `if { req.hdr_cnt(http2-settings) gt 0 }`))
+	// A Host over 253 bytes is no host (a DNS name has at most 253): it is not
+	// set, so it is not logged, and the request gets 404 (421 on TLS). The log
+	// line has a bound that way, with no cut name that could match a route.
+	// The key of a Host is the pathrule.HostKey: lower case, the port and ONE
+	// trailing dot removed; a port that is no number up to 65535 makes no host.
+	hostRules := func() {
+		r(`acl h_ok req.hdr(host) -m reg "` + hostHeaderPattern + `"`)
+		r(fmt.Sprintf(`http-request set-var(txn.host) req.hdr(host),field(1,:),lower,regsub("[.]\$",) if h_ok { req.hdr(host),field(1,:),length le %d }`, sdk.MaxHostBytes))
+	}
+	if edge {
+		// Rule 1 of the edge: the peer and the host before anything else is read.
+		hostRules()
+		edgeHostLookup(r, ret, l)
+	}
 	r(`http-request set-var(txn.client) src,regsub(^::ffff:,)`)
 	// A method over 32 bytes is no method: not logged (the core refuses it too).
 	// (through a variable: an ACL on the `method` fetch itself with an integer
@@ -298,19 +336,21 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	// `path` is without the query. The capture cuts it at 512 bytes (slot 2).
 	r(fmt.Sprintf(`http-request capture path len %d`, sdk.MaxPathBytes))
 	r(`http-request set-var(txn.rid) uuid`)
-	for _, n := range m.Strip {
-		r("http-request del-header " + n)
+	// On the edge the names go after the visitor header is read (rule 3).
+	strip := func() {
+		for _, n := range m.Strip {
+			r("http-request del-header " + n)
+		}
+	}
+	if !edge {
+		strip()
 	}
 	r(`http-request del-header _ -m sub`)
 	cleanPathRules(r, ret, m.Limits.HeaderBytes+bufsizeExtra)
-	// A Host over 253 bytes is no host (a DNS name has at most 253): it is not
-	// set, so it is not logged, and the request gets 404 (421 on TLS). The log
-	// line has a bound that way, with no cut name that could match a route.
-	// The key of a Host is the pathrule.HostKey: lower case, the port and ONE
-	// trailing dot removed; a port that is no number up to 65535 makes no host.
-	r(`acl h_ok req.hdr(host) -m reg "` + hostHeaderPattern + `"`)
-	r(fmt.Sprintf(`http-request set-var(txn.host) req.hdr(host),field(1,:),lower,regsub("[.]\$",) if h_ok { req.hdr(host),field(1,:),length le %d }`, sdk.MaxHostBytes))
-	if tls {
+	if !edge {
+		hostRules()
+	}
+	if tls && !edge {
 		r(`http-request set-var(txn.sni) ssl_fc_sni,lower,regsub("[.]\$",)`)
 		r(ret(421, "misdirected request", `unless { var(txn.sni),strcmp(txn.host) eq 0 }`))
 	}
@@ -321,14 +361,21 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	r(fmt.Sprintf(`http-request set-var(txn.hk) var(txn.host) if host_ok { var(txn.host),map(%s) -m found }`, hm))
 	r(fmt.Sprintf(`http-request set-var(txn.hk) var(txn.host),regsub(^[^.]+,*) if host_ok !{ var(txn.hk) -m found } { var(txn.host),regsub(^[^.]+,*),map(%s) -m found }`, hm))
 	r(fmt.Sprintf(`http-request set-var(txn.hf) var(txn.hk),map(%s)`, hm))
-	if !tls {
+	if !tls || edge {
 		r(`http-request set-var-fmt(txn.ak) "%[path]/"`)
 		r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.ak),map_beg(%s) if { var(txn.hk) -m found }`, l.mapPath("acme")))
 		r(`http-request set-var(txn.am) int(1) if { var(txn.id) -m found }`)
 	}
+	if edge {
+		// an ACME path is a route without a host: not served here (rule 2)
+		r(ret(421, "misdirected request", `if { var(txn.am) -m found }`))
+	}
 	rm, xm := "route80", "exact80"
 	if tls {
 		rm, xm = "route443", "exact443"
+	}
+	if edge {
+		rm, xm = "routeedge", "exactedge"
 	}
 	// The key of the lookup is the cleaned path without one trailing slash (the
 	// root is empty). An exact route wins, looked up only for a host that has
@@ -339,6 +386,14 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls 
 	r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.xk),map_str(%s) if !{ var(txn.id) -m found } { var(txn.hf) -m sub e }`, l.mapPath(xm)))
 	r(`http-request set-var-fmt(txn.rk) "%[var(txn.hk)]%[var(txn.kk)]/"`)
 	r(fmt.Sprintf(`http-request set-var(txn.id) var(txn.rk),map_beg(%s) if !{ var(txn.id) -m found } { var(txn.hk) -m found }`, l.mapPath(rm)))
+	if edge {
+		// Rules 2 and 3: a route that has no backend to serve is 421; then the
+		// visitor header, the names of strip_headers, and the client.
+		edgeRouteRules(r, ret)
+		visitorRules(r, ret, m.EdgeHeader)
+		strip()
+		r(`http-request set-var(txn.client) src,regsub(^::ffff:,)`)
+	}
 	// No set-log-level silent here (15d): a request no route took (unknown host,
 	// the redirect) is logged with an empty id and counted as unrouted.
 	if !tls {
@@ -493,6 +548,9 @@ func (m *model) maps() map[string]string {
 			flags += "b"
 		}
 		line("hosts", h, flags)
+		if hr.EdgePeer != "" {
+			line("edge", hr.EdgePeer+"|"+h, "1")
+		}
 	}
 	// the auth records, sorted (the key and the realm; one line a user)
 	for _, aid := range slices.Sorted(maps.Keys(m.Auth)) {
@@ -535,6 +593,20 @@ func (m *model) maps() map[string]string {
 			line("route80", key, id)
 			if !rt.PlainOnly && m.Hosts[rt.Host].TLS {
 				line("route443", key, id)
+			}
+		}
+		// The edge's route maps hold every route of an edge host; a route with no
+		// backend to serve (to_daemon, plain_only) has the value "!ID": it answers
+		// 421 there, and the longest path still wins as on 443.
+		if hr := m.Hosts[rt.Host]; rt.Host != "" && hr.EdgePeer != "" {
+			val := id
+			if rt.Daemon != "" || rt.PlainOnly {
+				val = "!" + id
+			}
+			if rt.Rules.Exact {
+				line("exactedge", strings.TrimSuffix(rt.Host+rt.Path, "/"), val)
+			} else {
+				line("routeedge", key, val)
 			}
 		}
 		if rt.Rules.RW != "" {

@@ -61,11 +61,12 @@ var ours = map[string]bool{
 type listenSpec struct {
 	Addr netip.AddrPort
 	TLS  bool
+	Edge bool // the third listener (protocol 0.4, 13.14): plain HTTP, served by the edge rules
 }
 
 type confParams struct {
 	Dir, Module string
-	Listeners   []listenSpec // http first, then https
+	Listeners   []listenSpec // http, https and, with the feature edge, edge
 	Limits      sdk.ProxyLimits
 	Strip       []string
 	RoutesZone  string // the size of the routes dictionary; "" is routesZone (a test makes it small)
@@ -102,7 +103,35 @@ func confFor(dir, module string, ls []listenSpec, t sdk.ProxyTable) (confParams,
 		}
 	}
 	slices.Sort(strip)
+	// A wildcard edge socket is told from the others by its port alone: no other
+	// socket may share it, or a public request would be read as an edge one.
+	for _, e := range ls {
+		if !e.Edge || !e.Addr.Addr().IsUnspecified() {
+			continue
+		}
+		for _, o := range ls {
+			if !o.Edge && o.Addr.Port() == e.Addr.Port() {
+				return confParams{}, fmt.Errorf("the edge listener on a wildcard address shares port %d with another listener", e.Addr.Port())
+			}
+		}
+	}
 	return confParams{Dir: dir, Module: module, Listeners: ls, Limits: l, Strip: strip, StripSlot: slots}, nil
+}
+
+// edgeKey is the entry of the $edge map: 1 for the edge socket. The key is the
+// socket's own address and port (never a header); a wildcard address is told by
+// its port alone. Without an edge listener the map has no entry.
+func (c confParams) edgeKey() string {
+	for _, s := range c.Listeners {
+		if !s.Edge {
+			continue
+		}
+		if s.Addr.Addr().IsUnspecified() {
+			return fmt.Sprintf(` "~:%d$" 1;`, s.Addr.Port())
+		}
+		return fmt.Sprintf(` "%s:%d" 1;`, s.Addr.Addr(), s.Addr.Port())
+	}
+	return ""
 }
 
 func (c confParams) listen(s listenSpec, first bool) string {
@@ -127,7 +156,7 @@ func (c confParams) proxyCommon() string {
 	b.WriteString(`
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $client;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $fproto;
     proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Request-Id $request_id;
     proxy_set_header Upgrade $http_upgrade;
@@ -287,7 +316,14 @@ func (c confParams) text() string {
 	for i := range ngxDefaultHeaders {
 		w("  js_var $nd%d;\n", i)
 	}
-	w(`  map $remote_addr $client { ~^::ffff:(?<v4>[0-9.]+)$ $v4; default $remote_addr; }
+	// $vip is the visitor's address, set by route.js on the edge listener only
+	// (13.14 rule 3); where it is empty the client is the peer. $edge is 1 in
+	// the edge server alone: there the request is HTTPS whatever the socket is.
+	w("  js_var $vip;\n")
+	w("  map \"$server_addr:$server_port\" $edge { default 0;%s }\n", c.edgeKey())
+	w(`  map $remote_addr $peer { ~^::ffff:(?<v4>[0-9.]+)$ $v4; default $remote_addr; }
+  map $vip $client { "" $peer; default $vip; }
+  map $edge $fproto { 1 https; default $scheme; }
   map $http_upgrade $bad_upgrade { default 1; "" 0; ~*^websocket$ 0; }
   map $http_upgrade $conn_up { default ""; ~*^websocket$ upgrade; }
   map $dkey $pd_client { "" ""; default $client; }
@@ -343,16 +379,26 @@ func (c confParams) text() string {
 	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
 	// stub_status only here: this server listens on a Unix socket, never on a port.
 	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n    location = /zones { js_content d.zones; }\n    location = /full { js_content d.full; }\n    location = /reap { js_content d.reap; }\n    location = /stub { stub_status; }\n  }\n")
-	var httpL, httpsL *listenSpec
+	var httpL, httpsL, edgeL *listenSpec
 	for i := range c.Listeners {
-		if c.Listeners[i].TLS {
+		switch {
+		case c.Listeners[i].Edge:
+			edgeL = &c.Listeners[i]
+		case c.Listeners[i].TLS:
 			httpsL = &c.Listeners[i]
-		} else {
+		default:
 			httpL = &c.Listeners[i]
 		}
 	}
 	locs := c.locations()
-	w("  server {\n    %s\n    server_name _;\n%s%s%s  }\n", c.listen(*httpL, true), errorPages, errorPagesDial, locs)
+	// The edge listener is a second socket of the plain server, not a server of its
+	// own: a copy of the locations costs the worker over a megabyte (round 14a,
+	// finding 23). $edge tells the socket by the address the visitor connected to.
+	edgeListen := ""
+	if edgeL != nil {
+		edgeListen = "    " + c.listen(*edgeL, true) + "\n"
+	}
+	w("  server {\n    %s\n%s    server_name _;\n%s%s%s  }\n", c.listen(*httpL, true), edgeListen, errorPages, errorPagesDial, locs)
 	w("  server { %s ssl_reject_handshake on; }\n", c.listen(*httpsL, true))
 	w("  server {\n    %s\n    http2 on;\n    server_name ~^.+$;\n    ssl_certificate data:$cert;\n    ssl_certificate_key data:$key;\n%s%s%s  }\n",
 		c.listen(*httpsL, false), errorPages, errorPagesDial, locs)

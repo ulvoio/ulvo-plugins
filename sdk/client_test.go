@@ -21,11 +21,11 @@ func TestClientHelloAndConfig(t *testing.T) {
 	core := newCore(t, func(o *sdktest.Options) { o.ConfigVersion = 7 })
 	c := newClient(t, core)
 	ctx := t.Context()
-	resp, err := c.Hello(ctx, sdk.HelloRequest{Name: "t-plugin", Version: "0.1.0", Protocols: []string{"0.1", "0.0"}, ExtensionPoints: []string{"dns"}})
+	resp, err := c.Hello(ctx, sdk.HelloRequest{Name: "t-plugin", Version: "0.1.0", Protocols: []string{"0.4", "0.0"}, ExtensionPoints: []string{"dns"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Protocol != "0.1" || resp.ConfigVersion != 7 || resp.Config.Text("api_token") != "secret-value-123" || !slices.Equal(resp.SecretFields, []string{"api_token"}) ||
+	if resp.Protocol != "0.4" || resp.ConfigVersion != 7 || resp.Config.Text("api_token") != "secret-value-123" || !slices.Equal(resp.SecretFields, []string{"api_token"}) ||
 		resp.Server.TickSeconds != 300 || !slices.Contains(resp.Capabilities, "dns") {
 		t.Fatalf("unexpected hello answer: %+v", resp)
 	}
@@ -42,7 +42,7 @@ func TestClientHelloAndConfig(t *testing.T) {
 
 func TestClientHelloRefusals(t *testing.T) {
 	ctx := t.Context()
-	good := sdk.HelloRequest{Name: "t-plugin", Version: "0.1.0", Protocols: []string{"0.1"}, ExtensionPoints: []string{"dns"}}
+	good := sdk.HelloRequest{Name: "t-plugin", Version: "0.1.0", Protocols: []string{"0.4"}, ExtensionPoints: []string{"dns"}}
 	core := newCore(t, nil)
 	c := newClient(t, core)
 
@@ -64,7 +64,7 @@ func TestClientHelloRefusals(t *testing.T) {
 	_, err = c.Hello(ctx, bad)
 	wantCode(t, "no common version", err, sdk.CodeUnsupportedVersion)
 	var e *sdk.Error
-	if !errors.As(err, &e) || !slices.Equal(e.Supported, []string{"0.1"}) {
+	if !errors.As(err, &e) || !slices.Equal(e.Supported, []string{"0.4"}) {
 		t.Fatalf("unsupported_version must list the supported versions: %+v", e)
 	}
 }

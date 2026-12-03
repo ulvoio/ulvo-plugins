@@ -74,6 +74,9 @@ type hostRec struct {
 	// removed toward the application on every route of the host (preemptive
 	// credentials of browsers).
 	HBA bool `json:"hba,omitempty"`
+	// E: an edge host (it has an edge_peer): route.js does not let a route's
+	// allow-plain-http serve it on port 80.
+	E bool `json:"e,omitempty"`
 }
 
 // segments is the number of segments of a route's path: normPath leaves no
@@ -352,7 +355,7 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 		if err := checkName(k); err != nil || k == "" {
 			return nil, nil, nil, fmt.Errorf("host %q is not valid", h.Host)
 		}
-		r := hostRec{R: h.RedirectHTTPS, H: h.HSTS, G: h.Guarded, X: hasExact[k], D: max(depth[k], depth[""]), HBA: h.StripBasic}
+		r := hostRec{R: h.RedirectHTTPS, H: h.HSTS, G: h.Guarded, X: hasExact[k], D: max(depth[k], depth[""]), HBA: h.StripBasic, E: h.EdgePeer != "" && t.Edge != nil}
 		if h.TLS == "on" {
 			if h.Certificate == "" {
 				return nil, nil, nil, fmt.Errorf("host %s: tls on without a certificate", k)
@@ -372,6 +375,22 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 		}
 		b, _ := json.Marshal(r)
 		w["hosts"][k] = string(b)
+		// An edge host (13.14): one key "peer|host" that route.js looks up before
+		// it reads anything else of a request on the edge listener. A "|" is in no
+		// host name, so the key is no host's. A wildcard is never an edge host.
+		if h.EdgePeer != "" && t.Edge != nil && !strings.HasPrefix(k, "*") {
+			pa, err := netip.ParseAddr(h.EdgePeer)
+			if err != nil || !pa.Is4() || pa.String() != h.EdgePeer {
+				return nil, nil, nil, fmt.Errorf("host %q: edge_peer is not an IPv4 address", h.Host)
+			}
+			w["hosts"][h.EdgePeer+"|"+k] = "1"
+		}
+	}
+	if t.Edge != nil {
+		if !headerName.MatchString(t.Edge.VisitorHeader) {
+			return nil, nil, nil, fmt.Errorf("edge.visitor_header is not a header name")
+		}
+		w["hosts"][" edge_header"] = t.Edge.VisitorHeader
 	}
 	for _, rt := range t.Routes {
 		k := strings.ToLower(rt.Host)

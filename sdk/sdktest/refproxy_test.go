@@ -719,11 +719,15 @@ func (p *refProxy) flusher() {
 	}
 }
 
+// refFeatures is every rule feature but "edge": the reference proxy has no edge
+// listener, so it must not declare the feature (the edge group would run).
+var refFeatures = slices.DeleteFunc(slices.Clone(pathrule.Features), func(s string) bool { return s == sdk.FeatureEdge })
+
 // refTarget is the reference proxy as a ProxyTarget.
 func refTarget(skip map[string]string) ProxyTarget {
 	return ProxyTarget{
-		Manifest: Manifest{Name: "refproxy", Version: "0.0.1", Protocols: []string{sdk.ProxyProtocol},
-			ExtensionPoints: []string{sdk.ExtProxy}, Capabilities: []string{sdk.CapProxy}, Features: pathrule.Features},
+		Manifest: Manifest{Name: "refproxy", Version: "0.0.1", Protocols: []string{sdk.ProtocolVersion},
+			ExtensionPoints: []string{sdk.ExtProxy}, Capabilities: []string{sdk.CapProxy}, Features: refFeatures},
 		Skip: skip,
 		Control: func(dir string) ProxyTestControl {
 			p, _ := refProxies.Load(dir)
@@ -736,7 +740,7 @@ func refTarget(skip map[string]string) ProxyTarget {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				_ = sdk.RunWith(ctx, sdk.Plugin{Name: "refproxy", Version: "0.0.1", Proxy: p, Features: pathrule.Features}, sdk.Options{Dir: dir, Log: io.Discard})
+				_ = sdk.RunWith(ctx, sdk.Plugin{Name: "refproxy", Version: "0.0.1", Proxy: p, Features: refFeatures}, sdk.Options{Dir: dir, Log: io.Discard})
 			}()
 			return func() {
 				cancel()

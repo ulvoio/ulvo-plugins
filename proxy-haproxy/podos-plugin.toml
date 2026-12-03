@@ -2,7 +2,7 @@ kind = "proxy"
 name = "proxy-haproxy"
 version = "0.1.0"
 description = "HAProxy as the public proxy of the server (map files, runtime socket, one small fixed Lua file)"
-protocols = ["0.3"]
+protocols = ["0.4"]
 extension_points = ["proxy"]
 capabilities = ["proxy"]
 egress = []
@@ -10,4 +10,4 @@ egress = []
 [proxy]
 software = "haproxy"
 software_version = "3.4.8"
-features = ["exact", "rewrite", "answer", "response_headers", "address", "guard", "password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights"]
+features = ["exact", "rewrite", "answer", "response_headers", "address", "guard", "password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge"]

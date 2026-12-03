@@ -87,6 +87,9 @@ type host struct {
 	// StripBasic: some route of the host has a password; a Basic Authorization
 	// is removed toward the application on every route of it (round 15f-2, S2).
 	StripBasic bool
+	// EdgePeer (round 14a): the host is an edge host, served on the edge
+	// listener to this IPv4 peer only (the line "PEER|HOST" of the map edge).
+	EdgePeer string
 }
 
 type route struct {
@@ -128,6 +131,9 @@ type model struct {
 	ClosedRules int
 	// Auth are the checked auth records the routes name (round 15f-2), by id.
 	Auth map[string]authRec
+	// EdgeHeader is the visitor header of the edge listener, lower case; empty
+	// when the table has no edge section (round 14a).
+	EdgeHeader string
 }
 
 // certIDs are the certificates the table needs, sorted.
@@ -217,6 +223,13 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		}
 	}
 	slices.Sort(m.Strip)
+	if t.Edge != nil {
+		n := strings.ToLower(t.Edge.VisitorHeader)
+		if !headerName.MatchString(n) || ours[n] || strings.HasPrefix(n, "podos-") {
+			return nil, fmt.Errorf("edge.visitor_header: %q is not usable", n)
+		}
+		m.EdgeHeader = n
+	}
 	for _, h := range t.Hosts {
 		k := strings.ToLower(h.Host)
 		if len(k) > 253 || !hostPattern.MatchString(k) {
@@ -235,6 +248,18 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		case "off":
 		default:
 			return nil, fmt.Errorf("host %s: tls must be on or off", k)
+		}
+		if h.EdgePeer != "" {
+			peer, err := checkEdgePeer(h.EdgePeer)
+			if err != nil || strings.HasPrefix(k, "*.") {
+				return nil, fmt.Errorf("host %s: edge_peer is not valid (an IPv4 address, never on a wildcard)", k)
+			}
+			r.EdgePeer = peer
+			// An edge host is a TLS host on 80 and 443: port 80 always answers 308
+			// (only its plain_only routes are served there), whatever redirect_https
+			// says and with or without a certificate; without one it is also absent
+			// on 443 (PROTOCOL.md 13.14, rule 6).
+			r.Redirect = true
 		}
 		m.Hosts[k] = r
 	}
@@ -320,6 +345,11 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		seenKey[key] = true
 		r := route{ID: rt.ID, Host: h, Path: p, Daemon: rt.ToDaemon, PlainOnly: rt.PlainOnly, AllowPlain: rt.AllowPlainHTTP,
 			MaxBody: rt.MaxBodyBytes, Sec: sec, Guards: rt.Guards}
+		// An edge host is a TLS host on port 80 as well: allow_plain_http does not
+		// keep its routes plain there (a plain_only route, the ACME path, stays).
+		if hr, ok := m.Hosts[h]; ok && hr.EdgePeer != "" {
+			r.AllowPlain = false
+		}
 		r.TimeoutMS = int64(rt.ResponseTimeoutSeconds) * 1000
 		if r.TimeoutMS == 0 {
 			// The core sends 0 for the routes that go to the daemon (its API may

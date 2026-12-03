@@ -179,7 +179,9 @@ func listenSpecs(ctx context.Context) ([]listenSpec, []*os.File, error) {
 		return nil, nil, err
 	}
 	var specs []listenSpec
-	files := make([]*os.File, 2)
+	// descriptors 3 and 4 of every child are http and https, 5 is the edge
+	// listener when the core hands one over (round 14a)
+	files := make([]*os.File, 3)
 	for _, l := range ls {
 		if err := adapter.CheckPlainTCP(l.File); err != nil {
 			return nil, nil, err
@@ -200,10 +202,16 @@ func listenSpecs(ctx context.Context) ([]listenSpec, []*os.File, error) {
 		case "https":
 			files[1] = l.File
 			specs = append(specs, listenSpec{Addr: ap, TLS: true})
+		case sdk.ListenerEdge:
+			files[2] = l.File
+			specs = append(specs, listenSpec{Addr: ap, Edge: true})
 		}
 	}
 	if files[0] == nil || files[1] == nil {
 		return nil, nil, errors.New("the core did not hand over both http and https")
+	}
+	if files[2] == nil {
+		files = files[:2]
 	}
 	return specs, files, nil
 }

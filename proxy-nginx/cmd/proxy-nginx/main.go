@@ -35,12 +35,12 @@ var routeSrc []byte
 // put in (testhooks_on.go); a product build runs routeSrc as it is.
 var routeJS = hookedRouteJS(routeSrc)
 
-// features are the rule features of protocol 0.3 this plugin implements; the
+// features are the features of protocol 0.4 this plugin implements; the
 // manifest's [proxy] features lists the same names (a test holds them equal).
 // The six of round 15f-2 are all declared: the trials N4a, N4b, N4c, N4e and
 // N4f of the design passed on nginx 1.30.8 (docs/design/stage-15-trial).
 var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard,
-	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights}
+	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge}
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -161,7 +161,7 @@ func listenSpecs(ctx context.Context) ([]listenSpec, []*os.File, error) {
 		return nil, nil, err
 	}
 	var specs []listenSpec
-	files := make([]*os.File, 2)
+	files := make([]*os.File, 2, 3)
 	for _, l := range ls {
 		if err := adapter.CheckPlainTCP(l.File); err != nil {
 			return nil, nil, err
@@ -182,6 +182,9 @@ func listenSpecs(ctx context.Context) ([]listenSpec, []*os.File, error) {
 		case "https":
 			files[1] = l.File
 			specs = append(specs, listenSpec{Addr: ap, TLS: true})
+		case sdk.ListenerEdge:
+			files = append(files, l.File)
+			specs = append(specs, listenSpec{Addr: ap, Edge: true})
 		}
 	}
 	if files[0] == nil || files[1] == nil {

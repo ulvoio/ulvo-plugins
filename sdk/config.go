@@ -113,6 +113,50 @@ func (c Config) StringList(name string) []string {
 	return nil
 }
 
+// The configuration of a provider instance (protocol 0.4, PROTOCOL.md 18.2)
+// is not the manifest's flat set of fields: it has the keys "settings" (the
+// connection's non-secret values), "secrets" (the secret values; only in the
+// first hello of a container run), "server_id", "connection" and
+// "edge_target". "secrets" is always named in secret_fields, so it prints as
+// [redacted] and every value in it is removed from log lines and errors.
+
+// Settings returns the connection's non-secret settings as text; nil when
+// absent. A value that is not a string is left out.
+func (c Config) Settings() map[string]string { return c.textMap("settings") }
+
+// Secret returns one secret value of a provider instance ("" when absent, as
+// after the first hello of a run). Never log it.
+func (c Config) Secret(name string) string { return c.textMap("secrets")[name] }
+
+// ServerID is the server's id (a provider instance's configuration).
+func (c Config) ServerID() string { return c.Text("server_id") }
+
+// Connection is the label of the connection, "default" or "project/NAME", for
+// words only.
+func (c Config) Connection() string { return c.Text("connection") }
+
+// EdgeTarget is the address ("host:port") of the proxy's edge listener.
+func (c Config) EdgeTarget() string { return c.Text("edge_target") }
+
+func (c Config) textMap(name string) map[string]string {
+	var out map[string]string
+	switch m := c.values[name].(type) {
+	case map[string]string:
+		out = make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+	case map[string]any:
+		out = make(map[string]string, len(m))
+		for k, v := range m {
+			if s, ok := v.(string); ok {
+				out[k] = s
+			}
+		}
+	}
+	return out
+}
+
 // printable is the map with secret values replaced.
 func (c Config) printable() map[string]any {
 	out := make(map[string]any, len(c.values))
@@ -161,6 +205,14 @@ func (c Config) secretTexts() []string {
 				add(e)
 			}
 		case []string:
+			for _, e := range x {
+				add(e)
+			}
+		case map[string]any: // "secrets" of a provider instance
+			for _, e := range x {
+				add(e)
+			}
+		case map[string]string:
 			for _, e := range x {
 				add(e)
 			}

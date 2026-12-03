@@ -64,6 +64,8 @@ type Plugin struct {
 	Certificates CertificateProvider
 	// Proxy implements the proxy extension point (protocol 0.3).
 	Proxy ProxyProvider
+	// Edge implements the edge extension point (protocol 0.4).
+	Edge EdgeProvider
 
 	// ConfigChanged applies a configuration. The runtime calls it once with
 	// the configuration of the hello answer before any hook is served, then
@@ -89,14 +91,14 @@ var (
 func (p Plugin) effective() Plugin {
 	if len(p.Protocols) == 0 {
 		p.Protocols = []string{ProtocolVersion}
-		if p.Proxy != nil {
-			p.Protocols = []string{ProxyProtocol}
-		}
 	}
 	if p.ExtensionPoints == nil {
 		p.ExtensionPoints = []string{}
 		if p.Proxy != nil {
 			p.ExtensionPoints = append(p.ExtensionPoints, ExtProxy)
+		}
+		if p.Edge != nil {
+			p.ExtensionPoints = append(p.ExtensionPoints, ExtEdge)
 		}
 		if p.DNS != nil {
 			p.ExtensionPoints = append(p.ExtensionPoints, ExtDNS)
@@ -135,6 +137,10 @@ func (p Plugin) validate() error {
 			if p.Proxy == nil {
 				return errors.New(`sdk: extension point "proxy" is listed but Proxy is not set`)
 			}
+		case ExtEdge:
+			if p.Edge == nil {
+				return errors.New(`sdk: extension point "edge" is listed but Edge is not set`)
+			}
 		case ExtIngressPolicy, ExtFirewallSources: // publish-only: no hooks
 		default:
 			return fmt.Errorf("sdk: unknown extension point %q", ep)
@@ -148,6 +154,9 @@ func (p Plugin) validate() error {
 	}
 	if p.Proxy != nil && !slices.Contains(p.ExtensionPoints, ExtProxy) {
 		return errors.New(`sdk: Proxy is set but extension point "proxy" is not listed`)
+	}
+	if p.Edge != nil && !slices.Contains(p.ExtensionPoints, ExtEdge) {
+		return errors.New(`sdk: Edge is set but extension point "edge" is not listed`)
 	}
 	for name, fn := range p.Actions {
 		if !actionPattern.MatchString(name) || name == "help" {

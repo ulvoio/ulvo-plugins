@@ -266,7 +266,7 @@ func TestHelloFromGivesTheWholeAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []sdk.HelloResponse{inConfig.all()[0], inTick.all()[0]} {
-		if h.Protocol != "0.1" || h.Server.TickSeconds != 120 || h.Server.PodosVersion == "" || h.ConfigVersion != 4 ||
+		if h.Protocol != "0.4" || h.Server.TickSeconds != 120 || h.Server.PodosVersion == "" || h.ConfigVersion != 4 ||
 			!slices.Equal(h.Capabilities, []string{sdk.CapDNS, sdk.CapDomainsRead}) {
 			t.Errorf("hello answer: %+v", h)
 		}

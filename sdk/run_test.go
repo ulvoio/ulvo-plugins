@@ -743,7 +743,7 @@ func TestDefaultDefaults(t *testing.T) {
 	}})
 	core.StartReady(p)
 	h := core.Hellos()[0]
-	if !slices.Equal(h.Protocols, []string{"0.1"}) || !slices.Equal(h.ExtensionPoints, []string{"dns"}) {
+	if !slices.Equal(h.Protocols, []string{"0.4"}) || !slices.Equal(h.ExtensionPoints, []string{"dns"}) {
 		t.Fatalf("hello: %+v", h)
 	}
 }

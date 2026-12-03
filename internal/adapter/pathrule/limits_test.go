@@ -443,9 +443,9 @@ func TestGuardsHost(t *testing.T) {
 	}
 }
 
-func TestFeaturesAreTheTwelve(t *testing.T) {
+func TestFeaturesAreTheClosedSet(t *testing.T) {
 	want := []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-		"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights"}
+		"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge"}
 	if !slices.Equal(Features, want) {
 		t.Errorf("Features = %v", Features)
 	}
