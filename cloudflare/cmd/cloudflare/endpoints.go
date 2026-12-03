@@ -203,3 +203,67 @@ const (
 )
 
 func lower(s string) string { return strings.ToLower(s) }
+
+// The records of the tunnel-off mode (14b): an A record that points at the
+// server's address, and the TXT records of DNS-01.
+
+func (c *apiClient) createA(ctx context.Context, zoneID, name, address, comment string, proxied bool) error {
+	_, err := c.call(ctx, "create record", http.MethodPost, "/zones/"+zoneID+"/dns_records", nil, map[string]any{
+		"type": "A", "name": name, "content": address, "proxied": proxied, "ttl": 1, "comment": comment,
+	})
+	return err
+}
+
+// moveRecord changes content and comment in one call. It never sends
+// "proxied": a record turned grey in the dashboard stays grey.
+func (c *apiClient) moveRecord(ctx context.Context, zoneID, id, content, comment string) error {
+	_, err := c.call(ctx, "update record", http.MethodPatch, "/zones/"+zoneID+"/dns_records/"+id, nil, map[string]any{
+		"content": content, "comment": comment,
+	})
+	return err
+}
+
+func (c *apiClient) createTXT(ctx context.Context, zoneID, name, value, comment string) error {
+	_, err := c.call(ctx, "create record", http.MethodPost, "/zones/"+zoneID+"/dns_records", nil, map[string]any{
+		"type": "TXT", "name": name, "content": value, "ttl": 60, "comment": comment,
+	})
+	return err
+}
+
+// zoneSSL reads the zone's SSL/TLS mode: off, flexible, full or strict.
+func (c *apiClient) zoneSSL(ctx context.Context, zoneID string) (string, error) {
+	env, err := c.call(ctx, "read SSL/TLS mode", http.MethodGet, "/zones/"+zoneID+"/settings/ssl", nil, nil)
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		Value string `json:"value"`
+	}
+	if json.Unmarshal(env.Result, &r) != nil || r.Value == "" {
+		return "", fmt.Errorf("cloudflare read SSL/TLS mode: the answer has no mode")
+	}
+	return strings.ToLower(r.Value), nil
+}
+
+// originCertificate asks Cloudflare's Origin CA to sign the request for one
+// host and returns the certificate in PEM.
+func (c *apiClient) originCertificate(ctx context.Context, host, csrPEM string) (string, error) {
+	env, err := c.call(ctx, "sign origin certificate", http.MethodPost, "/certificates", nil, map[string]any{
+		"hostnames": []string{host}, "requested_validity": 90, "request_type": "origin-ecc", "csr": csrPEM,
+	})
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		Certificate string `json:"certificate"`
+	}
+	if json.Unmarshal(env.Result, &r) != nil || !strings.Contains(r.Certificate, "BEGIN CERTIFICATE") {
+		return "", fmt.Errorf("cloudflare sign origin certificate: the answer has no certificate")
+	}
+	return r.Certificate, nil
+}
+
+const (
+	permSSLEdit      = "SSL and Certificates, Edit"
+	permSettingsRead = "Zone Settings, Read"
+)

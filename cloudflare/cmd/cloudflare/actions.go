@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ func (p *plugin) status(ctx context.Context, _ sdk.Args, out sdk.LineWriter) err
 		}
 	}
 	if !p.tunnelOn {
+		p.statusRecords(ctx, out, zones)
 		return p.statusTail(out)
 	}
 	if p.accountID == "" || p.tunnelID == "" {
@@ -70,6 +72,61 @@ func (p *plugin) status(ctx context.Context, _ sdk.Args, out sdk.LineWriter) err
 	return p.statusTail(out)
 }
 
+// statusRecords is the tunnel-off part of status: per host the kind and the
+// record as the last converge saw them, per zone the SSL/TLS mode, and every
+// permission that is missing, by name.
+func (p *plugin) statusRecords(ctx context.Context, out sdk.LineWriter, zones []zone) {
+	_ = p.say(out, "address: %s", orNone(p.lastAddress))
+	hosts := make([]string, 0, len(p.hostState))
+	for h := range p.hostState {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		a := p.hostState[h]
+		line := fmt.Sprintf("host %s: %s", h, a.Kind)
+		if a.Detail != "" {
+			line += " (" + a.Detail + ")"
+		}
+		if a.Error != "" {
+			line += ", fault: " + a.Error
+		}
+		_ = p.say(out, "%s", line)
+	}
+	if len(hosts) == 0 {
+		_ = p.say(out, "hosts: none seen yet in this run")
+	}
+	settingsDenied := false
+	for i, z := range zones {
+		if i >= maxScanZones {
+			break
+		}
+		mode, err := p.api.zoneSSL(ctx, z.ID)
+		switch {
+		case err != nil && (forbidden(err) || isCode(err, 9109)):
+			settingsDenied = true
+			_ = p.say(out, "zone %s: SSL/TLS mode not readable", z.Name)
+		case err != nil:
+			_ = p.say(out, "zone %s: SSL/TLS mode cannot be read (%s)", z.Name, err)
+		case mode == "flexible" || mode == "off":
+			_ = p.say(out, "zone %s: SSL/TLS mode %s: %s", z.Name, mode, modeFault(mode))
+		default:
+			_ = p.say(out, "zone %s: SSL/TLS mode %s", z.Name, mode)
+		}
+	}
+	if settingsDenied || p.denySettings {
+		_ = p.say(out, "permission missing: %s", permSettingsRead)
+	}
+	if p.denyDNS {
+		_ = p.say(out, "permission missing: %s", permDNS)
+	}
+	if p.denySign {
+		_ = p.say(out, "permission missing: %s (the last certificate request was refused)", permSSLEdit)
+	} else {
+		_ = p.say(out, "%s cannot be checked before the first certificate is signed: a list without it is no promise that the token has it", permSSLEdit)
+	}
+}
+
 func (p *plugin) statusTail(out sdk.LineWriter) error {
 	_ = p.say(out, "last error: %s", orNone(p.lastErr))
 	return nil
@@ -85,7 +142,8 @@ func onOff(b bool) string {
 // disconnect removes what we made at Cloudflare in the order records, routes,
 // connections, tunnel (R7, R15). A step that fails does not stop the others;
 // what stays is said, and the action then ends with an error: it never
-// fails silently.
+// fails silently. After those steps, with the tunnel on or off, every A and
+// TXT record of this connection goes too (14b).
 func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,12 +151,73 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 		p.sup.stop()
 		p.sup = nil
 	}
-	if !p.tunnelOn {
-		_ = p.say(out, "the tunnel is off: nothing was made at Cloudflare")
-		return nil
+	var terr error
+	if p.tunnelOn {
+		terr = p.disconnectTunnel(ctx, out)
+	} else {
+		_ = p.say(out, "the tunnel is off: no tunnel was made")
+	}
+	var stays []string
+	if terr == nil || p.api != nil { // without a token the tunnel's part said it all
+		stays = p.removeOwnRecords(ctx, out)
+	}
+	switch {
+	case len(stays) == 0:
+		return terr
+	case terr != nil:
+		return p.fail(fmt.Errorf("%s; at Cloudflare stays: %s", terr.Error(), strings.Join(stays, "; ")))
+	}
+	return p.staysError(stays)
+}
+
+// removeOwnRecords deletes the A records and the TXT records that carry this
+// server's and this connection's mark, in every zone of the token (Q1, Q2).
+// A record made by hand, or by another connection, stays and is said so. It
+// returns what could not be removed.
+func (p *plugin) removeOwnRecords(ctx context.Context, out sdk.LineWriter) (stays []string) {
+	stay := func(what string, err error) {
+		stays = append(stays, what)
+		_ = p.say(out, "stays: %s (%s)", what, clean(err.Error(), p.token))
 	}
 	if err := p.needAPI(); err != nil {
-		_ = p.say(out, "stays at Cloudflare: tunnel %s, its routes and the DNS records marked %s (no token in this run)", p.tunnelName(), p.mark())
+		stay("the A and TXT records marked "+p.recordMark()+" (no token in this run)", err)
+		return stays
+	}
+	zones, err := p.api.zones(ctx)
+	if err != nil {
+		stay("the A and TXT records marked "+p.recordMark()+" (the zones cannot be listed)", err)
+		return stays
+	}
+	removed := 0
+	for i, z := range zones {
+		if i >= maxScanZones {
+			break
+		}
+		recs, err := p.api.records(ctx, z.ID, url.Values{"comment.startswith": {p.recordMark()}})
+		if err != nil {
+			stay("DNS records in "+z.Name, err)
+			continue
+		}
+		for _, r := range recs {
+			if !p.oursA(r) && !p.oursTXT(r) { // checked again right before the delete
+				continue
+			}
+			if err := p.api.deleteRecord(ctx, z.ID, r.ID); err != nil && !isStatus(err, 404) {
+				stay("DNS record "+r.Name, err)
+			} else {
+				removed++
+			}
+		}
+	}
+	_ = p.say(out, "A and TXT records removed: %d", removed)
+	_ = p.say(out, "stays: every record that does not carry the mark %s (records made by hand or by another connection)", p.recordMark())
+	return stays
+}
+
+// disconnectTunnel is the tunnel's part of disconnect.
+func (p *plugin) disconnectTunnel(ctx context.Context, out sdk.LineWriter) error {
+	if err := p.needAPI(); err != nil {
+		_ = p.say(out, "stays at Cloudflare: tunnel %s, its routes and the DNS records marked %s (no token in this run)", p.tunnelName(), p.tunnelMark())
 		return p.fail(fmt.Errorf("cannot reach Cloudflare: %w", err))
 	}
 	var stays []string
@@ -126,7 +245,7 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 	// 1. Records: ours on the three marks only.
 	zones, err := p.api.zones(ctx)
 	if err != nil {
-		stay("DNS records marked "+p.mark()+" (the zones cannot be listed)", err)
+		stay("DNS records marked "+p.tunnelMark()+" (the zones cannot be listed)", err)
 	}
 	removed := 0
 	for i, z := range zones {

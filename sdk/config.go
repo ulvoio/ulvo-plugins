@@ -135,6 +135,12 @@ func (c Config) ServerID() string { return c.Text("server_id") }
 // words only.
 func (c Config) Connection() string { return c.Text("connection") }
 
+// ConnectionID is the connection's scope as the core sends it: "default" for
+// the server's own connection, else the project's ID (never its name). A
+// provider that writes records puts it into their mark, so that two
+// connections with a token for the same zone never touch each other's.
+func (c Config) ConnectionID() string { return c.Text("connection_id") }
+
 // EdgeTarget is the address ("host:port") of the proxy's edge listener.
 func (c Config) EdgeTarget() string { return c.Text("edge_target") }
 

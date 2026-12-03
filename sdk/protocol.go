@@ -206,67 +206,25 @@ type stateKeys struct {
 	Keys []string `json:"keys"`
 }
 
-// DNSChallenge is the body of the dns/present and dns/cleanup hooks (7.2).
+// DNSChallenge is the body of the dns/present and dns/cleanup hooks. The core
+// builds the name itself and asks only for a host it serves as "direct".
 type DNSChallenge struct {
-	OperationID string `json:"operation_id"`
-	FQDN        string `json:"fqdn"`
-	Value       string `json:"value"`
+	Host  string `json:"host"`  // the asked host, "*.name" for a wildcard
+	FQDN  string `json:"fqdn"`  // _acme-challenge.<base>, no trailing dot
+	Value string `json:"value"` // 43 characters of base64url
 }
 
-// Record is one record Podos wants at the provider (dns/converge request).
-type Record struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
-}
-
-// ConvergeRequest is the body of the dns/converge hook.
-type ConvergeRequest struct {
-	OperationID string   `json:"operation_id"`
-	Records     []Record `json:"records"`
-}
-
-// Record states of the dns/converge answer.
-const (
-	RecordOK            = "ok"
-	RecordConflict      = "conflict"
-	RecordNotApplicable = "not_applicable"
-	RecordFailed        = "failed"
-)
-
-// RecordResult is one entry of the dns/converge answer.
-type RecordResult struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	State   string `json:"state"`
-	Proxied bool   `json:"proxied,omitempty"`
-	Message string `json:"message,omitempty"`
-}
-
-// ConvergeResponse is the answer of the dns/converge hook.
-type ConvergeResponse struct {
-	Records []RecordResult `json:"records"`
-}
-
-// SignRequest is the body of the certificates/sign hook (section 7.3).
+// SignRequest is the body of the certificates/sign hook. CSRPEM holds one
+// certificate request whose DNS names are exactly [Host].
 type SignRequest struct {
-	OperationID string   `json:"operation_id"`
-	Domains     []string `json:"domains"`
-	CSRPEM      string   `json:"csr_pem"`
+	Host   string `json:"host"`
+	CSRPEM string `json:"csr_pem"`
 }
 
-// SignResponse is the answer of the certificates/sign hook.
+// SignResponse is the answer of the certificates/sign hook. The core checks
+// the certificate; the plugin only returns what its provider issued.
 type SignResponse struct {
-	ChainPEM        string    `json:"chain_pem"`
-	NotAfter        time.Time `json:"not_after"`
-	PubliclyTrusted bool      `json:"publicly_trusted"`
-}
-
-// MarshalJSON writes NotAfter in UTC, as the protocol requires.
-func (r SignResponse) MarshalJSON() ([]byte, error) {
-	type plain SignResponse
-	r.NotAfter = r.NotAfter.UTC()
-	return json.Marshal(plain(r))
+	ChainPEM string `json:"chain_pem"`
 }
 
 // Args are the arguments of an action. The CLI sends key=value pairs, so the

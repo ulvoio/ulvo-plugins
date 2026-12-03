@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ const (
 	otherServer  = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 	apiToken     = "cf-api-token-0123456789abcdef"
 	edgeTarget   = "10.99.0.1:7892"
+	connectionID = "01J9PROJECTID"
+	serverAddr   = "203.0.113.10"
 )
 
 // TestMain lets the test binary act as cloudflared: a test never runs the
@@ -98,6 +101,32 @@ type env struct {
 	run    *sdktest.Running
 	report string
 	dir    string
+
+	// dns/present's waits: the lookup sees what the fake holds unless hidden;
+	// the sleeps are counted, not slept.
+	mu        sync.Mutex
+	hidden    bool
+	lookups   int
+	sleeps    []time.Duration
+	seenAfter int // the lookup sees the value only from its Nth call (0: at once)
+}
+
+func (e *env) visibleTXT(name string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lookups++
+	if e.hidden || e.lookups < e.seenAfter {
+		return nil
+	}
+	var out []string
+	for _, z := range []string{"example.com", "other.org"} {
+		for _, r := range e.fake.Records(z) {
+			if r.Type == "TXT" && r.Name == name {
+				out = append(out, r.Content)
+			}
+		}
+	}
+	return out
 }
 
 type envOpts struct {
@@ -129,7 +158,14 @@ func newEnv(t *testing.T, o envOpts) *env {
 		childEnv:   []string{"CF_STUB=1", "CF_STUB_REPORT=" + e.report},
 		backoffMin: 20 * time.Millisecond, backoffMax: 100 * time.Millisecond,
 		restTTL: time.Minute, retryWait: time.Millisecond,
-		sleep: func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+		sleep:     func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+		lookupTXT: func(_ context.Context, name string) ([]string, error) { return e.visibleTXT(name), nil },
+		dnsSleep: func(ctx context.Context, d time.Duration) error {
+			e.mu.Lock()
+			e.sleeps = append(e.sleeps, d)
+			e.mu.Unlock()
+			return ctx.Err()
+		},
 	})
 	settings := map[string]any{"tunnel": "on"}
 	if o.tunnel != "" {
@@ -145,13 +181,14 @@ func newEnv(t *testing.T, o envOpts) *env {
 	e.core = sdktest.NewCore(t, sdktest.Options{
 		Manifest: sdktest.Manifest{
 			Name: pluginName, Version: pluginVersion, Protocols: []string{sdk.ProtocolVersion},
-			ExtensionPoints: []string{sdk.ExtEdge}, Capabilities: []string{sdk.CapEdge},
-			Config:  []sdktest.ConfigField{{Name: "secrets", Type: "secret"}},
-			Actions: []string{"connect", "status", "disconnect"},
+			ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
+			Capabilities:    []string{sdk.CapEdge, sdk.CapDNS, sdk.CapCertificates},
+			Config:          []sdktest.ConfigField{{Name: "secrets", Type: "secret"}},
+			Actions:         []string{"connect", "status", "disconnect"},
 		},
 		Config: map[string]any{
 			"settings": settings, "secrets": secrets, "server_id": testServerID,
-			"connection": "project/shop", "edge_target": edgeTarget,
+			"connection": "project/shop", "connection_id": connectionID, "edge_target": edgeTarget,
 		},
 		Speaks: []string{sdk.ProtocolVersion},
 	})

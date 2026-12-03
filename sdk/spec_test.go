@@ -3,7 +3,13 @@ package sdk_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,7 +52,7 @@ func TestRedactionIsLimitedToSecretFieldsAndCoversEveryChannel(t *testing.T) {
 	var statusMsg guard[string]
 	p := basePlugin()
 	p.DNS = dnsStub{present: func(ctx context.Context, c sdk.DNSChallenge) error {
-		switch c.Value {
+		switch c.Host {
 		case "plain":
 			return errors.New("zone example.com not found; token secret-value-123 pin 8675309 short xy7")
 		case "typed":
@@ -65,7 +72,7 @@ func TestRedactionIsLimitedToSecretFieldsAndCoversEveryChannel(t *testing.T) {
 	run := core.StartReady(p)
 	ctx := t.Context()
 	present := func(v string) error {
-		return core.DNSPresent(ctx, sdk.DNSChallenge{OperationID: "o", FQDN: "a.example.com.", Value: v})
+		return core.DNSPresent(ctx, chal(v))
 	}
 
 	err := present("plain")
@@ -117,12 +124,12 @@ func TestRedactionFollowsConfigurationChanges(t *testing.T) {
 		fromPoll.set(cr.Config.Text("api_token"))
 		return err
 	}
-	p.DNS = dnsStub{present: func(_ context.Context, c sdk.DNSChallenge) error { return errors.New("failed with " + c.Value) }}
+	p.DNS = dnsStub{present: func(_ context.Context, c sdk.DNSChallenge) error { return errors.New("failed with " + c.Host) }}
 	core := secretCore(t)
 	core.StartReady(p)
 	ctx := t.Context()
 	leak := func(v string) string {
-		err := core.DNSPresent(ctx, sdk.DNSChallenge{OperationID: "o", FQDN: "a.example.com.", Value: v})
+		err := core.DNSPresent(ctx, chal(v))
 		if err == nil {
 			t.Fatal("want an error")
 		}
@@ -285,50 +292,177 @@ func TestHelloSendsEmptyListsNotNull(t *testing.T) {
 	}
 }
 
-func TestOperationIDPattern(t *testing.T) {
-	var calls recorder[string]
+func TestChallengeShapes(t *testing.T) {
+	var calls recorder[sdk.DNSChallenge]
 	p := basePlugin()
-	p.DNS = dnsStub{present: func(_ context.Context, c sdk.DNSChallenge) error { calls.add(c.OperationID); return nil }}
+	p.DNS = dnsStub{
+		present: func(_ context.Context, c sdk.DNSChallenge) error { calls.add(c); return nil },
+		cleanup: func(_ context.Context, c sdk.DNSChallenge) error { calls.add(c); return nil },
+	}
 	core := newCore(t, nil)
 	core.StartReady(p)
-	for _, id := range []string{"", "has space", "a/b", "ünï", "semi;colon", "new\nline", strings.Repeat("a", 129)} {
-		err := core.DNSPresent(t.Context(), sdk.DNSChallenge{OperationID: id, FQDN: "a.example.com.", Value: "v"})
-		wantCode(t, fmt.Sprintf("operation_id %q", id), err, sdk.CodeInvalid)
+	label := strings.Repeat("a", 63)
+	long := strings.Repeat(label+".", 3) + "example.com" // 202 bytes
+	tooLong := strings.Repeat(label+".", 4) + "example.com"
+	good := []sdk.DNSChallenge{
+		chal("app.example.com"),
+		chal("*.example.com"),
+		chal("a_b.example.com"),
+		{Host: long, FQDN: sdk.ChallengePrefix + long, Value: goodValue},
+		{Host: "app.example.com", FQDN: sdk.ChallengePrefix + "example.com", Value: "A-_" + goodValue[3:]},
 	}
-	for _, id := range []string{"7f3c", "A._-9", strings.Repeat("a", 128)} {
-		if err := core.DNSPresent(t.Context(), sdk.DNSChallenge{OperationID: id, FQDN: "a.example.com.", Value: "v"}); err != nil {
-			t.Errorf("operation_id %q: %v", id, err)
+	for i, c := range good {
+		if err := core.DNSPresent(t.Context(), c); err != nil {
+			t.Errorf("good #%d present: %v", i, err)
+		}
+		if err := core.DNSCleanup(t.Context(), c); err != nil {
+			t.Errorf("good #%d cleanup: %v", i, err)
 		}
 	}
-	if len(calls.all()) != 3 {
-		t.Fatalf("handler calls: %v", calls.all())
+	if n := len(calls.all()); n != 2*len(good) {
+		t.Fatalf("handler calls: %d", n)
+	}
+	app := chal("app.example.com")
+	bad := map[string]sdk.DNSChallenge{
+		"no host":                     {FQDN: app.FQDN, Value: goodValue},
+		"host with a trailing dot":    {Host: "app.example.com.", FQDN: app.FQDN, Value: goodValue},
+		"host with a double wildcard": {Host: "*.*.example.com", FQDN: app.FQDN, Value: goodValue},
+		"wildcard in the middle":      {Host: "a.*.example.com", FQDN: app.FQDN, Value: goodValue},
+		"bare wildcard":               {Host: "*.", FQDN: app.FQDN, Value: goodValue},
+		"host with a space":           {Host: "a b.example.com", FQDN: app.FQDN, Value: goodValue},
+		"host too long":               {Host: tooLong, FQDN: app.FQDN, Value: goodValue},
+		"empty label":                 {Host: "a..example.com", FQDN: app.FQDN, Value: goodValue},
+		"no fqdn":                     {Host: app.Host, Value: goodValue},
+		"fqdn without the prefix":     {Host: app.Host, FQDN: "app.example.com", Value: goodValue},
+		"prefix without a dot":        {Host: app.Host, FQDN: "_acme-challenge", Value: goodValue},
+		"fqdn is only the prefix":     {Host: app.Host, FQDN: sdk.ChallengePrefix, Value: goodValue},
+		"fqdn with a trailing dot":    {Host: app.Host, FQDN: app.FQDN + ".", Value: goodValue},
+		"fqdn with a wildcard":        {Host: app.Host, FQDN: sdk.ChallengePrefix + "*.example.com", Value: goodValue},
+		"fqdn too long":               {Host: app.Host, FQDN: sdk.ChallengePrefix + tooLong, Value: goodValue},
+		"fqdn label too long":         {Host: app.Host, FQDN: sdk.ChallengePrefix + label + "a.example.com", Value: goodValue},
+		"fqdn with a newline":         {Host: app.Host, FQDN: app.FQDN + "\n", Value: goodValue},
+		"fqdn with a non-ASCII byte":  {Host: app.Host, FQDN: sdk.ChallengePrefix + "ünï.example.com", Value: goodValue},
+		"no value":                    {Host: app.Host, FQDN: app.FQDN},
+		"value of 42 characters":      {Host: app.Host, FQDN: app.FQDN, Value: goodValue[:42]},
+		"value of 44 characters":      {Host: app.Host, FQDN: app.FQDN, Value: goodValue + "A"},
+		"value with padding":          {Host: app.Host, FQDN: app.FQDN, Value: goodValue[:42] + "="},
+		"value in standard base64":    {Host: app.Host, FQDN: app.FQDN, Value: goodValue[:42] + "+"},
+		"value with a newline":        {Host: app.Host, FQDN: app.FQDN, Value: goodValue[:42] + "\n"},
+	}
+	for name, c := range bad {
+		wantCode(t, "present, "+name, core.DNSPresent(t.Context(), c), sdk.CodeInvalid)
+		wantCode(t, "cleanup, "+name, core.DNSCleanup(t.Context(), c), sdk.CodeInvalid)
+	}
+	if n := len(calls.all()); n != 2*len(good) {
+		t.Fatalf("an invalid challenge reached the handler: %d calls", n)
 	}
 }
 
-func TestConvergeRecordTypes(t *testing.T) {
-	var calls recorder[int]
+func TestSignRequestShapes(t *testing.T) {
+	var calls recorder[sdk.SignRequest]
 	p := basePlugin()
-	p.DNS = dnsStub{converge: func(context.Context, sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-		calls.add(1)
-		return sdk.ConvergeResponse{}, nil
-	}}
+	p.Certificates = certStub(func(_ context.Context, r sdk.SignRequest) (sdk.SignResponse, error) {
+		calls.add(r)
+		return sdk.SignResponse{ChainPEM: "chain"}, nil
+	})
 	core := newCore(t, nil)
 	core.StartReady(p)
-	conv := func(typ string) error {
-		_, err := core.DNSConverge(t.Context(), sdk.ConvergeRequest{OperationID: "o",
-			Records: []sdk.Record{{Name: "a.example.com.", Type: typ, Value: "x"}}})
-		return err
-	}
-	for _, typ := range []string{"TXT", "MX", "a", ""} {
-		wantCode(t, "type "+typ, conv(typ), sdk.CodeInvalid)
-	}
-	for _, typ := range []string{"A", "AAAA", "CNAME"} {
-		if err := conv(typ); err != nil {
-			t.Errorf("type %s: %v", typ, err)
+	ctx := t.Context()
+
+	for _, host := range []string{"app.example.com", "*.example.com"} {
+		res, err := core.Sign(ctx, sdk.SignRequest{Host: host, CSRPEM: testCSR(t, host)})
+		if err != nil || res.ChainPEM != "chain" {
+			t.Errorf("sign %s: %+v %v", host, res, err)
 		}
 	}
-	if len(calls.all()) != 3 {
-		t.Fatalf("handler calls: %d", len(calls.all()))
+	if n := len(calls.all()); n != 2 {
+		t.Fatalf("handler calls: %d", n)
+	}
+
+	csr := testCSR(t, "app.example.com")
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "app.example.com"}}, key)
+	noNames := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+	broken := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: []byte("not der")}))
+	big := csr + strings.Repeat("\n", sdk.MaxCSRBytes) // valid, but over 4 KiB
+	bad := map[string]sdk.SignRequest{
+		"no host":                     {CSRPEM: csr},
+		"host that is not a name":     {Host: "a b", CSRPEM: csr},
+		"host with a trailing dot":    {Host: "app.example.com.", CSRPEM: csr},
+		"no request":                  {Host: "app.example.com"},
+		"text, not PEM":               {Host: "app.example.com", CSRPEM: "garbage"},
+		"a request of another name":   {Host: "app.example.com", CSRPEM: testCSR(t, "other.example.com")},
+		"a request of two names":      {Host: "app.example.com", CSRPEM: testCSR(t, "app.example.com", "other.example.com")},
+		"the host twice":              {Host: "app.example.com", CSRPEM: testCSR(t, "app.example.com", "app.example.com")},
+		"a request with no names":     {Host: "app.example.com", CSRPEM: noNames},
+		"a wildcard asked for a name": {Host: "*.example.com", CSRPEM: csr},
+		"two requests":                {Host: "app.example.com", CSRPEM: csr + csr},
+		"a request and a certificate": {Host: "app.example.com", CSRPEM: csr + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")}))},
+		"a block that is no request":  {Host: "app.example.com", CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))},
+		"a request that is broken":    {Host: "app.example.com", CSRPEM: broken},
+		"a request over 4 KiB":        {Host: "app.example.com", CSRPEM: big},
+	}
+	for name, r := range bad {
+		_, err := core.Sign(ctx, r)
+		wantCode(t, "sign, "+name, err, sdk.CodeInvalid)
+	}
+	if n := len(calls.all()); n != 2 {
+		t.Fatalf("an invalid request reached the handler: %d calls", n)
+	}
+	// Trailing blanks after one request are not a second request.
+	if _, err := core.Sign(ctx, sdk.SignRequest{Host: "app.example.com", CSRPEM: csr + "\n\n"}); err != nil {
+		t.Errorf("a request with trailing blanks: %v", err)
+	}
+}
+
+func TestChainLimit(t *testing.T) {
+	var size guard[int]
+	p := basePlugin()
+	p.Certificates = certStub(func(context.Context, sdk.SignRequest) (sdk.SignResponse, error) {
+		return sdk.SignResponse{ChainPEM: strings.Repeat("c", size.get())}, nil
+	})
+	core := newCore(t, nil)
+	core.StartReady(p)
+	req := sdk.SignRequest{Host: "app.example.com", CSRPEM: testCSR(t, "app.example.com")}
+	size.set(sdk.MaxChainBytes)
+	if res, err := core.Sign(t.Context(), req); err != nil || len(res.ChainPEM) != sdk.MaxChainBytes {
+		t.Fatalf("a chain of exactly 16 KiB is allowed: %v", err)
+	}
+	size.set(sdk.MaxChainBytes + 1)
+	_, err := core.Sign(t.Context(), req)
+	wantCode(t, "chain over 16 KiB", err, sdk.CodeFailed)
+}
+
+func TestHookDeadlines(t *testing.T) {
+	deadlines := map[string]time.Duration{}
+	var mu sync.Mutex
+	note := func(name string, ctx context.Context) {
+		d, _ := ctx.Deadline()
+		mu.Lock()
+		deadlines[name] = time.Until(d)
+		mu.Unlock()
+	}
+	p := basePlugin()
+	p.DNS = dnsStub{
+		present: func(ctx context.Context, _ sdk.DNSChallenge) error { note("present", ctx); return nil },
+		cleanup: func(ctx context.Context, _ sdk.DNSChallenge) error { note("cleanup", ctx); return nil },
+	}
+	p.Certificates = certStub(func(ctx context.Context, _ sdk.SignRequest) (sdk.SignResponse, error) {
+		note("sign", ctx)
+		return sdk.SignResponse{ChainPEM: "c"}, nil
+	})
+	core := newCore(t, nil)
+	core.StartReady(p)
+	_ = core.DNSPresent(t.Context(), chal("app.example.com"))
+	_ = core.DNSCleanup(t.Context(), chal("app.example.com"))
+	_, _ = core.Sign(t.Context(), sdk.SignRequest{Host: "app.example.com", CSRPEM: testCSR(t, "app.example.com")})
+	for name, want := range map[string]time.Duration{"present": 120 * time.Second, "cleanup": 60 * time.Second, "sign": 60 * time.Second} {
+		mu.Lock()
+		got := deadlines[name]
+		mu.Unlock()
+		if got <= want-10*time.Second || got > want {
+			t.Errorf("%s: deadline %v, want about %v", name, got, want)
+		}
 	}
 }
 

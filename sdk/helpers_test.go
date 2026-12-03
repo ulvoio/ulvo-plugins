@@ -2,11 +2,18 @@ package sdk_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -95,10 +102,33 @@ func emptyDir(t *testing.T) string {
 	return dir
 }
 
+// goodValue is a challenge value of 43 characters of base64url.
+const goodValue = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+
+// chal is a valid challenge for a host; tests that need to tell calls apart
+// use the host.
+func chal(host string) sdk.DNSChallenge {
+	return sdk.DNSChallenge{Host: host, FQDN: sdk.ChallengePrefix + strings.TrimPrefix(host, "*."), Value: goodValue}
+}
+
+// testCSR is a request for exactly these DNS names.
+func testCSR(t testing.TB, names ...string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: names[0]}, DNSNames: names}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
 // dnsStub is a DNSProvider made of functions.
 type dnsStub struct {
 	present, cleanup func(context.Context, sdk.DNSChallenge) error
-	converge         func(context.Context, sdk.ConvergeRequest) (sdk.ConvergeResponse, error)
 }
 
 func (d dnsStub) Present(ctx context.Context, c sdk.DNSChallenge) error {
@@ -113,13 +143,6 @@ func (d dnsStub) Cleanup(ctx context.Context, c sdk.DNSChallenge) error {
 		return nil
 	}
 	return d.cleanup(ctx, c)
-}
-
-func (d dnsStub) Converge(ctx context.Context, r sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-	if d.converge == nil {
-		return sdk.ConvergeResponse{}, nil
-	}
-	return d.converge(ctx, r)
 }
 
 type certStub func(context.Context, sdk.SignRequest) (sdk.SignResponse, error)

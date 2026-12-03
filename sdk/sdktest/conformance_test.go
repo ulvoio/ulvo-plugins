@@ -37,10 +37,8 @@ type faults struct {
 	cleanupAll          bool   // cleanup removes every value of the name
 	cleanupNoZoneFails  bool   // cleanup of a name in no zone is an error
 	noNotApplicable     bool   // a name in no zone is accepted
-	convergeOverwrites  bool   // converge takes over an unmarked record
-	convergeDiffers     bool   // a repeated converge answers differently
-	convergeTouchesTXT  bool   // converge deletes owned TXT records not in the set
-	convergeKeepsStale  bool   // converge never deletes owned records
+	cleanupUnmarked     bool   // cleanup removes a record Podos did not make
+	signsAnyName        bool   // certificates/sign signs a host in no zone
 	signFailsOnRepeat   bool   // certificates/sign fails when repeated
 	configFailsOnRepeat bool   // config-changed with the same version fails
 	ignoreCancelOn      string // this hook keeps working after the connection closed
@@ -71,7 +69,6 @@ type memDNS struct {
 	release chan struct{}
 	failErr error
 	signed  map[string]bool
-	conv    map[string]int
 	ca      *ecdsa.PrivateKey
 	caCert  *x509.Certificate
 	applied map[int]int
@@ -79,7 +76,7 @@ type memDNS struct {
 
 func newMem(f faults) *memDNS {
 	m := &memDNS{f: f, zone: "example.com.", release: make(chan struct{}), signed: map[string]bool{},
-		conv: map[string]int{}, applied: map[int]int{}}
+		applied: map[int]int{}}
 	m.ca, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test ca"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(48 * time.Hour), IsCA: true, BasicConstraintsValid: true}
@@ -175,7 +172,7 @@ func (m *memDNS) Cleanup(ctx context.Context, c sdk.DNSChallenge) error {
 	}
 	had := false
 	m.recs = filter(m.recs, func(r sdktest.ProviderRecord) bool {
-		hit := same(r.Name, c.FQDN) && r.Type == "TXT" && (m.f.cleanupAll || r.Value == c.Value)
+		hit := same(r.Name, c.FQDN) && r.Type == "TXT" && (r.Managed || m.f.cleanupUnmarked) && (m.f.cleanupAll || r.Value == c.Value)
 		had = had || hit
 		return !hit
 	})
@@ -185,78 +182,17 @@ func (m *memDNS) Cleanup(ctx context.Context, c sdk.DNSChallenge) error {
 	return nil
 }
 
-func (m *memDNS) Converge(ctx context.Context, req sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-	if err := m.enter(ctx, "dns/converge"); err != nil {
-		return sdk.ConvergeResponse{}, err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	type nt struct{ n, t string }
-	want := map[nt]map[string]bool{}
-	var res []sdk.RecordResult
-	conflict := map[nt]bool{}
-	for _, r := range req.Records {
-		k := nt{strings.ToLower(strings.TrimSuffix(r.Name, ".")), r.Type}
-		out := sdk.RecordResult{Name: r.Name, Type: r.Type, State: sdk.RecordOK}
-		switch {
-		case !m.inZone(r.Name):
-			out.State = sdk.RecordNotApplicable
-		default:
-			for i, x := range m.recs {
-				if same(x.Name, r.Name) && x.Type == r.Type && !x.Managed {
-					if m.f.convergeOverwrites {
-						m.recs[i].Value, m.recs[i].Managed = r.Value, true
-					} else {
-						conflict[k] = true
-						out.State, out.Message = sdk.RecordConflict, "record exists and is not managed by Podos"
-					}
-				}
-			}
-			if !conflict[k] {
-				if want[k] == nil {
-					want[k] = map[string]bool{}
-				}
-				want[k][r.Value] = true
-			}
-		}
-		res = append(res, out)
-	}
-	m.conv[req.OperationID]++
-	if m.f.convergeDiffers && m.conv[req.OperationID] > 1 && len(res) > 0 {
-		res[0].Message = "this is a repeat"
-	}
-	m.recs = filter(m.recs, func(x sdktest.ProviderRecord) bool {
-		k := nt{strings.ToLower(strings.TrimSuffix(x.Name, ".")), x.Type}
-		if m.f.convergeKeepsStale {
-			return true
-		}
-		txtSafe := x.Type == "TXT" && !m.f.convergeTouchesTXT
-		return !x.Managed || txtSafe || want[k][x.Value]
-	})
-	for k, vals := range want {
-		for v := range vals {
-			found := false
-			for _, x := range m.recs {
-				if strings.EqualFold(strings.TrimSuffix(x.Name, "."), k.n) && x.Type == k.t && x.Value == v {
-					found = true
-				}
-			}
-			if !found {
-				m.recs = append(m.recs, sdktest.ProviderRecord{Name: k.n + ".", Type: k.t, Value: v, Managed: true})
-			}
-		}
-	}
-	return sdk.ConvergeResponse{Records: res}, nil
-}
-
 func (m *memDNS) Sign(ctx context.Context, req sdk.SignRequest) (sdk.SignResponse, error) {
 	if err := m.enter(ctx, "certificates/sign"); err != nil {
 		return sdk.SignResponse{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.f.signFailsOnRepeat && m.signed[req.OperationID] {
-		return sdk.SignResponse{}, sdk.Errorf(sdk.CodeConflict, "operation already used")
+	if m.f.signFailsOnRepeat && m.signed[req.Host] {
+		return sdk.SignResponse{}, sdk.Errorf(sdk.CodeConflict, "request already used")
+	}
+	if !m.inZone(req.Host) && !m.f.signsAnyName {
+		return sdk.SignResponse{}, sdk.Errorf(sdk.CodeNotApplicable, "no zone for %s", req.Host)
 	}
 	blk, _ := pem.Decode([]byte(req.CSRPEM))
 	if blk == nil {
@@ -266,15 +202,14 @@ func (m *memDNS) Sign(ctx context.Context, req sdk.SignRequest) (sdk.SignRespons
 	if err != nil {
 		return sdk.SignResponse{}, sdk.Errorf(sdk.CodeInvalid, "csr_pem is not a certificate request")
 	}
-	notAfter := time.Now().Add(24 * time.Hour).UTC()
-	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: csr.Subject, DNSNames: req.Domains,
-		NotBefore: time.Now().Add(-time.Minute), NotAfter: notAfter}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: csr.Subject, DNSNames: []string{req.Host},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(24 * time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, m.caCert, csr.PublicKey, m.ca)
 	if err != nil {
 		return sdk.SignResponse{}, sdk.Errorf(sdk.CodeFailed, "cannot sign")
 	}
-	m.signed[req.OperationID] = true
-	return sdk.SignResponse{ChainPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), NotAfter: notAfter}, nil
+	m.signed[req.Host] = true
+	return sdk.SignResponse{ChainPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}, nil
 }
 
 func (m *memDNS) configure(_ context.Context, cfg sdk.Config, version int) error {
@@ -402,7 +337,7 @@ func TestConformanceAcceptsCorrectPlugin(t *testing.T) {
 // Every deliberately broken plugin must make the suite fail in exactly the
 // check that belongs to the rule it breaks (and in no other of the checks run).
 func TestConformanceCatchesViolations(t *testing.T) {
-	hooks := []string{"dns/present", "dns/cleanup", "dns/converge", "certificates/sign"}
+	hooks := []string{"dns/present", "dns/cleanup", "certificates/sign"}
 	type tc struct {
 		name string
 		f    faults
@@ -416,11 +351,9 @@ func TestConformanceCatchesViolations(t *testing.T) {
 		{"cleanup removes every value", faults{cleanupAll: true}, []string{"dns/cleanup_removes"}, []string{"dns/cleanup_removes_exactly_this_value_and_missing_succeeds"}},
 		{"cleanup in no zone fails", faults{cleanupNoZoneFails: true}, []string{"dns/cleanup_in_no_zone"}, []string{"dns/cleanup_in_no_zone_succeeds"}},
 		{"a name in no zone is accepted", faults{noNotApplicable: true}, []string{"dns/name_in_no_zone"}, []string{"dns/name_in_no_zone_is_not_applicable"}},
-		{"converge takes over an unmarked record", faults{convergeOverwrites: true}, []string{"dns/converge"}, []string{"dns/converge_marks_and_leaves_unmarked_alone"}},
-		{"a repeated converge answers differently", faults{convergeDiffers: true}, []string{"dns/converge"}, []string{"dns/converge_repeats_same_result"}},
-		{"converge deletes owned TXT records", faults{convergeTouchesTXT: true}, []string{"dns/converge"}, []string{"dns/converge_leaves_txt_alone"}},
-		{"converge never deletes owned records", faults{convergeKeepsStale: true}, []string{"dns/converge"}, []string{"dns/converge_deletes_owned_not_in_set"}},
-		{"sign fails on repeat", faults{signFailsOnRepeat: true}, []string{"certificates"}, []string{"certificates/sign_and_repeat"}},
+		{"cleanup removes a record Podos did not make", faults{cleanupUnmarked: true}, []string{"dns/cleanup_leaves_unmarked"}, []string{"dns/cleanup_leaves_unmarked_records_alone"}},
+		{"sign signs a name in no zone", faults{signsAnyName: true}, []string{"certificates/sign_refuses_a_name"}, []string{"certificates/sign_refuses_a_name_it_does_not_serve"}},
+		{"sign fails on repeat", faults{signFailsOnRepeat: true}, []string{"certificates/sign_and_repeat"}, []string{"certificates/sign_and_repeat"}},
 		{"config-changed fails on repeat", faults{configFailsOnRepeat: true}, []string{"general_hooks_repeat"}, []string{"general_hooks_repeat"}},
 		{"the secret is on standard error", faults{stderrLeaks: true}, []string{"no_secret"}, []string{"no_secret_in_log_or_errors"}},
 		{"a short secret is in an error message", faults{shortSecret: true, errorLeaks: true}, []string{"no_secret"}, []string{"no_secret_in_log_or_errors"}},

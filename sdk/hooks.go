@@ -23,17 +23,15 @@ const (
 	configChangedDeadline = 10 * time.Second
 	tickDeadline          = 60 * time.Second
 	actionDeadline        = 600 * time.Second
-	dnsDeadline           = 60 * time.Second
+	dnsPresentDeadline    = 120 * time.Second
+	dnsCleanupDeadline    = 60 * time.Second
 	convergeDeadline      = 120 * time.Second
 	signDeadline          = 60 * time.Second
 
 	maxLineBytes = 64 << 10
 	maxIDLen     = 128
 	maxNameLen   = 255
-	maxValueLen  = 4096
 )
-
-var operationIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // server serves the hooks on plugin.sock.
 type server struct {
@@ -115,11 +113,9 @@ func (s *server) handle(w *h1.ResponseWriter, r *h1.Request) {
 	case "edge/converge":
 		s.serveIf(s.p.Edge != nil, w, r, name, convergeDeadline, s.edgeConverge)
 	case "dns/present":
-		s.serveIf(s.p.DNS != nil, w, r, name, dnsDeadline, s.dnsPresent)
+		s.serveIf(s.p.DNS != nil, w, r, name, dnsPresentDeadline, s.dnsPresent)
 	case "dns/cleanup":
-		s.serveIf(s.p.DNS != nil, w, r, name, dnsDeadline, s.dnsCleanup)
-	case "dns/converge":
-		s.serveIf(s.p.DNS != nil, w, r, name, convergeDeadline, s.dnsConverge)
+		s.serveIf(s.p.DNS != nil, w, r, name, dnsCleanupDeadline, s.dnsCleanup)
 	case "certificates/sign":
 		s.serveIf(s.p.Certificates != nil, w, r, name, signDeadline, s.sign)
 	default:
@@ -301,6 +297,8 @@ func (s *server) tick(ctx context.Context, _ []byte) (any, error) {
 	return nil, nil
 }
 
+var operationIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
 func checkID(id string) error {
 	if !operationIDPattern.MatchString(id) {
 		return Errorf(CodeInvalid, "operation_id is required and must match [A-Za-z0-9._-]{1,128}")
@@ -320,12 +318,7 @@ func (s *server) challenge(body []byte) (DNSChallenge, error) {
 	if err := decode(body, &c); err != nil {
 		return c, err
 	}
-	for _, err := range []error{checkID(c.OperationID), checkText("fqdn", c.FQDN, maxNameLen), checkText("value", c.Value, maxValueLen)} {
-		if err != nil {
-			return c, err
-		}
-	}
-	return c, nil
+	return c, checkChallenge(c)
 }
 
 func (s *server) dnsPresent(ctx context.Context, body []byte) (any, error) {
@@ -342,34 +335,6 @@ func (s *server) dnsCleanup(ctx context.Context, body []byte) (any, error) {
 		return nil, err
 	}
 	return nil, s.p.DNS.Cleanup(ctx, c)
-}
-
-func (s *server) dnsConverge(ctx context.Context, body []byte) (any, error) {
-	var req ConvergeRequest
-	if err := decode(body, &req); err != nil {
-		return nil, err
-	}
-	if err := checkID(req.OperationID); err != nil {
-		return nil, err
-	}
-	for _, r := range req.Records {
-		if r.Type != "A" && r.Type != "AAAA" && r.Type != "CNAME" {
-			return nil, Errorf(CodeInvalid, "record type must be A, AAAA or CNAME")
-		}
-		for _, err := range []error{checkText("record name", r.Name, maxNameLen), checkText("record value", r.Value, maxValueLen)} {
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	res, err := s.p.DNS.Converge(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	if res.Records == nil {
-		res.Records = []RecordResult{}
-	}
-	return res, nil
 }
 
 func (s *server) edgeConverge(ctx context.Context, body []byte) (any, error) {
@@ -419,16 +384,17 @@ func (s *server) sign(ctx context.Context, body []byte) (any, error) {
 	if err := decode(body, &req); err != nil {
 		return nil, err
 	}
-	if err := checkID(req.OperationID); err != nil {
+	if err := checkSign(req); err != nil {
 		return nil, err
 	}
-	if len(req.Domains) == 0 {
-		return nil, Errorf(CodeInvalid, "domains is required")
-	}
-	if err := checkText("csr_pem", req.CSRPEM, MaxBodyBytes); err != nil {
+	res, err := s.p.Certificates.Sign(ctx, req)
+	if err != nil {
 		return nil, err
 	}
-	return s.p.Certificates.Sign(ctx, req)
+	if len(res.ChainPEM) > MaxChainBytes {
+		return nil, Errorf(CodeFailed, "chain_pem is larger than %d bytes", MaxChainBytes)
+	}
+	return res, nil
 }
 
 // serveAction streams an action as newline-delimited JSON (section 7.1).

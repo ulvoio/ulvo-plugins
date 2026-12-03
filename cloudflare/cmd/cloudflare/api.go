@@ -331,5 +331,5 @@ func (c *apiClient) list(ctx context.Context, op, path string, q url.Values, eac
 			return nil
 		}
 	}
-	return nil
+	return fmt.Errorf("more than 20 pages of records")
 }

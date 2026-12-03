@@ -32,7 +32,9 @@ type hostClass struct {
 	fresh bool
 }
 
-func (p *plugin) mark() string { return "podos:" + p.serverID }
+// tunnelMark is the comment of the tunnel's CNAME records (14a). The records
+// of the tunnel-off mode carry recordMark and recordMarkFor instead.
+func (p *plugin) tunnelMark() string { return "podos:" + p.serverID }
 
 func (p *plugin) recordTarget() string { return p.tunnelID + targetSuffix }
 
@@ -40,7 +42,7 @@ func (p *plugin) routeService() string { return "http://" + p.edgeTarget }
 
 // ours is R7: a record is ours only on three marks together.
 func (p *plugin) ours(r dnsRecord) bool {
-	return p.tunnelID != "" && r.Type == "CNAME" && r.Comment == p.mark() &&
+	return p.tunnelID != "" && r.Type == "CNAME" && r.Comment == p.tunnelMark() &&
 		strings.EqualFold(r.Content, p.recordTarget())
 }
 
@@ -126,10 +128,7 @@ func (p *plugin) converge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeRespo
 		hosts[i].host = lower(strings.TrimSpace(h.Host))
 	}
 	if !p.tunnelOn {
-		for i := range hosts {
-			hosts[i].answer = answer(sdk.EdgeKindOutside, "the tunnel is off for this connection", "")
-		}
-		return respond(hosts), nil
+		return p.convergeRecords(ctx, r, hosts)
 	}
 	if p.api == nil {
 		return sdk.EdgeResponse{}, sdk.Errorf(sdk.CodeUnavailable, "no token in this run: connect again")
@@ -169,6 +168,8 @@ func (p *plugin) converge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeRespo
 	for i := range hosts {
 		h := &hosts[i]
 		switch z, two := zoneOf(h.host, zones); {
+		case strings.HasPrefix(h.host, "*."):
+			h.answer, h.done = answer(sdk.EdgeKindRefused, "", "a wildcard cannot go through the tunnel"), true
 		case !validHost(h.host):
 			h.answer, h.done = answer(sdk.EdgeKindRefused, "", "this is not a valid host name"), true
 		case z == nil:
@@ -390,7 +391,7 @@ func (p *plugin) syncZones(ctx context.Context, zones []zone, hosts []hostClass)
 			var err error
 			switch {
 			case !ok:
-				err = p.api.createRecord(ctx, z.ID, h.host, p.recordTarget(), p.mark())
+				err = p.api.createRecord(ctx, z.ID, h.host, p.recordTarget(), p.tunnelMark())
 				h.fresh = true
 			case !rec.Proxied:
 				err = p.api.proxyRecord(ctx, z.ID, rec.ID)

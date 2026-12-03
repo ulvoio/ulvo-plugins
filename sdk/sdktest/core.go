@@ -100,6 +100,10 @@ type Core struct {
 	dir  string
 	opts Options
 	srv  *http.Server
+	// autoGrant: Options.Granted was nil, so hello also grants the provider
+	// points (edge, dns, certificates) the plugin lists, as the core does
+	// from its table entry.
+	autoGrant bool
 
 	mu       sync.Mutex
 	hellos   []sdk.HelloRequest
@@ -131,7 +135,8 @@ const (
 // removed when the test ends.
 func NewCore(t testing.TB, opts Options) *Core {
 	t.Helper()
-	if opts.Granted == nil {
+	autoGrant := opts.Granted == nil
+	if autoGrant {
 		opts.Granted = slices.Clone(opts.Manifest.Capabilities)
 	}
 	isProxy := slices.Contains(opts.Manifest.ExtensionPoints, sdk.ExtProxy)
@@ -146,7 +151,7 @@ func NewCore(t testing.TB, opts Options) *Core {
 	}
 	dir := shortTempDir(t)
 	c := &Core{
-		t: t, dir: dir, opts: opts,
+		t: t, dir: dir, opts: opts, autoGrant: autoGrant,
 		helloOK:  make(chan struct{}),
 		firewall: map[string]sdk.FirewallSources{},
 		state:    map[string]json.RawMessage{},
@@ -506,13 +511,21 @@ func (c *Core) hello(w http.ResponseWriter, body []byte) {
 	}
 	c.mu.Lock()
 	c.hellos = append(c.hellos, req)
+	granted := slices.Clone(c.opts.Granted)
+	if c.autoGrant {
+		for _, p := range []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates} {
+			if slices.Contains(req.ExtensionPoints, p) && !slices.Contains(granted, p) {
+				granted = append(granted, p)
+			}
+		}
+	}
 	resp := struct {
 		Protocol     string   `json:"protocol"`
 		Capabilities []string `json:"capabilities"`
 		configAnswer
 		Server sdk.ServerInfo `json:"server"`
 	}{
-		Protocol: best, Capabilities: slices.Clone(c.opts.Granted),
+		Protocol: best, Capabilities: granted,
 		configAnswer: configAnswer{Config: c.config, SecretFields: m.secretFields(), ConfigVersion: c.version},
 		Server:       sdk.ServerInfo{PodosVersion: "0.1.0-test", TickSeconds: c.opts.TickSeconds},
 	}

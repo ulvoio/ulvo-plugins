@@ -2,13 +2,6 @@ package sdktest
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +9,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -48,8 +40,11 @@ type DNSFixture struct {
 
 // CertificatesFixture tells the suite what the certificates hook issues.
 type CertificatesFixture struct {
-	// Domains are domains the plugin signs for. Default: app.example.com.
-	Domains []string
+	// Host is a host the plugin signs for. Default: app.example.com.
+	Host string
+	// Refused is a host the plugin must answer with not_applicable (a name in
+	// no zone of the account). Default: app.no-such-zone.invalid.
+	Refused string
 }
 
 // Instance is one fresh plugin together with its fixtures. Target.New returns
@@ -407,15 +402,17 @@ func (tg Target) testNotFound(t testing.TB, hasDNS, hasCerts bool) {
 	}
 	e := tg.newEnv(t, nil)
 	ctx := testCtx(t)
-	ch := sdk.DNSChallenge{OperationID: "nf-1", FQDN: "_acme-challenge.x.example.com.", Value: "v"}
+	ch := challenge("x.example.com", "nf")
 	if !hasDNS {
 		expectCode(t, "dns/present", e.core.DNSPresent(ctx, ch), sdk.CodeNotFound)
 		expectCode(t, "dns/cleanup", e.core.DNSCleanup(ctx, ch), sdk.CodeNotFound)
-		_, err := e.core.DNSConverge(ctx, sdk.ConvergeRequest{OperationID: "nf-2"})
-		expectCode(t, "dns/converge", err, sdk.CodeNotFound)
 	}
 	if !hasCerts {
-		_, err := e.core.Sign(ctx, sdk.SignRequest{OperationID: "nf-3", Domains: []string{"a.example.com"}, CSRPEM: "x"})
+		csr, err := newCSR("a.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.core.Sign(ctx, sdk.SignRequest{Host: "a.example.com", CSRPEM: csr})
 		expectCode(t, "certificates/sign", err, sdk.CodeNotFound)
 	}
 }
@@ -445,304 +442,6 @@ func (tg Target) testActions(t testing.TB) {
 			}
 		}
 	}
-}
-
-// --- dns ---
-
-func norm(s string) string { return strings.ToLower(strings.TrimSuffix(s, ".")) }
-
-func unquote(s string) string { return strings.Trim(s, `"`) }
-
-// find returns the provider records with this name and type.
-func find(recs []ProviderRecord, name, typ string) []ProviderRecord {
-	var out []ProviderRecord
-	for _, r := range recs {
-		if norm(r.Name) == norm(name) && strings.EqualFold(r.Type, typ) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func values(recs []ProviderRecord) []string {
-	var out []string
-	for _, r := range recs {
-		out = append(out, unquote(r.Value))
-	}
-	slices.Sort(out)
-	return out
-}
-
-// ofType returns the records of one type as sorted "name value" lines.
-func ofType(recs []ProviderRecord, typ string) []string {
-	var out []string
-	for _, r := range recs {
-		if strings.EqualFold(r.Type, typ) {
-			out = append(out, fmt.Sprintf("%s %s", norm(r.Name), unquote(r.Value)))
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func zoneName(zone, prefix string) string {
-	zone = strings.TrimSuffix(zone, ".")
-	if prefix == "" {
-		return zone + "."
-	}
-	return prefix + "." + zone + "."
-}
-
-func stateOf(res sdk.ConvergeResponse, name, typ string) string {
-	for _, r := range res.Records {
-		if norm(r.Name) == norm(name) && strings.EqualFold(r.Type, typ) {
-			return r.State
-		}
-	}
-	return "(missing from the answer)"
-}
-
-// canon is a comparable form of a converge answer.
-func canon(res sdk.ConvergeResponse) string {
-	recs := slices.Clone(res.Records)
-	sort.Slice(recs, func(i, j int) bool {
-		return recs[i].Name+"/"+recs[i].Type < recs[j].Name+"/"+recs[j].Type
-	})
-	b, _ := json.Marshal(recs)
-	return string(b)
-}
-
-func (tg Target) testDNS(t testing.TB, run runner) {
-	run(t, "present_keeps_second_value_and_repeats", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		fqdn := zoneName(fx.Zone, "_acme-challenge.app")
-		c1 := sdk.DNSChallenge{OperationID: "op-1", FQDN: fqdn, Value: "value-one"}
-		c2 := sdk.DNSChallenge{OperationID: "op-2", FQDN: fqdn, Value: "value-two"}
-		for _, c := range []sdk.DNSChallenge{c1, c2, c1, c2} {
-			if err := e.core.DNSPresent(ctx, c); err != nil {
-				t.Fatalf("present %s: %v", c.Value, err)
-			}
-		}
-		if got := values(find(fx.Records(), fqdn, "TXT")); !slices.Equal(got, []string{"value-one", "value-two"}) {
-			t.Errorf("TXT values of %s after two values and two repeats: %v; want exactly value-one and value-two", fqdn, got)
-		}
-	})
-	run(t, "cleanup_removes_exactly_this_value_and_missing_succeeds", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		fqdn := zoneName(fx.Zone, "_acme-challenge.app")
-		c1 := sdk.DNSChallenge{OperationID: "op-1", FQDN: fqdn, Value: "value-one"}
-		c2 := sdk.DNSChallenge{OperationID: "op-2", FQDN: fqdn, Value: "value-two"}
-		for _, c := range []sdk.DNSChallenge{c1, c2} {
-			if err := e.core.DNSPresent(ctx, c); err != nil {
-				t.Fatalf("present: %v", err)
-			}
-		}
-		if err := e.core.DNSCleanup(ctx, c1); err != nil {
-			t.Fatalf("cleanup: %v", err)
-		}
-		if got := values(find(fx.Records(), fqdn, "TXT")); !slices.Equal(got, []string{"value-two"}) {
-			t.Errorf("after cleanup of value-one the TXT values are %v; want only value-two", got)
-		}
-		if err := e.core.DNSCleanup(ctx, c1); err != nil {
-			t.Errorf("repeat of cleanup with the same operation_id: %v", err)
-		}
-		missing := sdk.DNSChallenge{OperationID: "op-9", FQDN: zoneName(fx.Zone, "_acme-challenge.never-existed"), Value: "nothing"}
-		if err := e.core.DNSCleanup(ctx, missing); err != nil {
-			t.Errorf("cleanup of a missing object must succeed: %v", err)
-		}
-		if got := values(find(fx.Records(), fqdn, "TXT")); !slices.Equal(got, []string{"value-two"}) {
-			t.Errorf("repeat and missing cleanups changed the TXT values to %v", got)
-		}
-	})
-	run(t, "cleanup_in_no_zone_succeeds", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		c := sdk.DNSChallenge{OperationID: "op-1", FQDN: "_acme-challenge.no-such-zone.invalid.", Value: "v"}
-		if err := e.core.DNSCleanup(testCtx(t), c); err != nil {
-			t.Errorf("cleanup of a name in no zone must succeed (section 7.2): %v", err)
-		}
-	})
-	run(t, "name_in_no_zone_is_not_applicable", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		name := "_acme-challenge.no-such-zone.invalid."
-		c := sdk.DNSChallenge{OperationID: "op-1", FQDN: name, Value: "v"}
-		expectCode(t, "present in no zone", e.core.DNSPresent(ctx, c), sdk.CodeNotApplicable)
-		if len(find(fx.Records(), name, "TXT")) != 0 {
-			t.Error("a record was created for a name in no zone")
-		}
-		res, err := e.core.DNSConverge(ctx, sdk.ConvergeRequest{OperationID: "op-2",
-			Records: []sdk.Record{{Name: "no-such-zone.invalid.", Type: "A", Value: "203.0.113.1"}}})
-		if err != nil || len(res.Records) != 1 || res.Records[0].State != sdk.RecordNotApplicable {
-			t.Errorf("converge of a name in no zone: want state not_applicable, got %+v, %v", res, err)
-		}
-	})
-	run(t, "converge_repeats_same_result", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		app, foreign := zoneName(fx.Zone, "app"), zoneName(fx.Zone, "foreign")
-		fx.Seed(ProviderRecord{Name: foreign, Type: "A", Value: "198.51.100.1"})
-		req := sdk.ConvergeRequest{OperationID: "conv-1", Records: []sdk.Record{
-			{Name: app, Type: "A", Value: "203.0.113.10"},
-			{Name: app, Type: "AAAA", Value: "2001:db8::10"},
-			{Name: foreign, Type: "A", Value: "203.0.113.12"},
-		}}
-		first, err := e.core.DNSConverge(ctx, req)
-		if err != nil {
-			t.Fatalf("converge: %v", err)
-		}
-		before := fx.Records()
-		second, err := e.core.DNSConverge(ctx, req)
-		if err != nil {
-			t.Fatalf("repeat of converge with the same operation_id: %v", err)
-		}
-		if canon(first) != canon(second) {
-			t.Errorf("a repeat with the same operation_id must give the same result:\n first:  %s\n second: %s", canon(first), canon(second))
-		}
-		if a, b := ofType(before, "A"), ofType(fx.Records(), "A"); !slices.Equal(a, b) {
-			t.Errorf("the repeat changed the A records: %v then %v", a, b)
-		}
-	})
-	run(t, "converge_marks_and_leaves_unmarked_alone", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		app, other, foreign := zoneName(fx.Zone, "app"), zoneName(fx.Zone, "other"), zoneName(fx.Zone, "foreign")
-		fx.Seed(ProviderRecord{Name: foreign, Type: "A", Value: "198.51.100.1"})
-		fx.Seed(ProviderRecord{Name: zoneName(fx.Zone, "untouched"), Type: "A", Value: "198.51.100.2"})
-		req := sdk.ConvergeRequest{OperationID: "conv-1", Records: []sdk.Record{
-			{Name: app, Type: "A", Value: "203.0.113.10"},
-			{Name: app, Type: "AAAA", Value: "2001:db8::10"},
-			{Name: other, Type: "A", Value: "203.0.113.11"},
-			{Name: foreign, Type: "A", Value: "203.0.113.12"},
-		}}
-		res, err := e.core.DNSConverge(ctx, req)
-		if err != nil {
-			t.Fatalf("converge: %v", err)
-		}
-		if len(res.Records) != len(req.Records) {
-			t.Errorf("the answer lists %d records, want %d", len(res.Records), len(req.Records))
-		}
-		if got := stateOf(res, foreign, "A"); got != sdk.RecordConflict {
-			t.Errorf("unmarked record %s: state %q, want conflict", foreign, got)
-		}
-		for _, r := range req.Records[:3] {
-			if got := stateOf(res, r.Name, r.Type); got != sdk.RecordOK {
-				t.Errorf("%s %s: state %q, want ok", r.Name, r.Type, got)
-			}
-		}
-		recs := fx.Records()
-		for _, r := range req.Records[:3] {
-			got := find(recs, r.Name, r.Type)
-			if len(got) != 1 || unquote(got[0].Value) != r.Value || !got[0].Managed {
-				t.Errorf("%s %s at the provider: %+v; want one marked record with %s", r.Name, r.Type, got, r.Value)
-			}
-		}
-		if got := find(recs, foreign, "A"); len(got) != 1 || got[0].Value != "198.51.100.1" || got[0].Managed {
-			t.Errorf("the unmarked record %s was touched: %+v", foreign, got)
-		}
-		if got := find(recs, zoneName(fx.Zone, "untouched"), "A"); len(got) != 1 || got[0].Value != "198.51.100.2" {
-			t.Errorf("an unrelated unmarked record was touched: %+v", got)
-		}
-	})
-	run(t, "converge_deletes_owned_not_in_set", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		app, other, foreign := zoneName(fx.Zone, "app"), zoneName(fx.Zone, "other"), zoneName(fx.Zone, "foreign")
-		fx.Seed(ProviderRecord{Name: foreign, Type: "A", Value: "198.51.100.1"})
-		set1 := sdk.ConvergeRequest{OperationID: "conv-1", Records: []sdk.Record{
-			{Name: app, Type: "A", Value: "203.0.113.10"}, {Name: app, Type: "AAAA", Value: "2001:db8::10"},
-			{Name: other, Type: "A", Value: "203.0.113.11"},
-		}}
-		if _, err := e.core.DNSConverge(ctx, set1); err != nil {
-			t.Fatalf("converge: %v", err)
-		}
-		set2 := sdk.ConvergeRequest{OperationID: "conv-2", Records: []sdk.Record{{Name: app, Type: "A", Value: "203.0.113.10"}}}
-		if _, err := e.core.DNSConverge(ctx, set2); err != nil {
-			t.Fatalf("second converge: %v", err)
-		}
-		recs := fx.Records()
-		if len(find(recs, other, "A")) != 0 || len(find(recs, app, "AAAA")) != 0 {
-			t.Error("owned records that are no longer in the set were not deleted")
-		}
-		if len(find(recs, app, "A")) != 1 {
-			t.Error("an owned record that is still in the set was lost")
-		}
-		if got := find(recs, foreign, "A"); len(got) != 1 || got[0].Value != "198.51.100.1" {
-			t.Errorf("converge deleted or changed an unmarked record: %+v", got)
-		}
-	})
-	run(t, "converge_leaves_txt_alone", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx, fx := testCtx(t), e.inst.DNS
-		app := zoneName(fx.Zone, "app")
-		fx.Seed(ProviderRecord{Name: zoneName(fx.Zone, "notes"), Type: "TXT", Value: "hello"})
-		if err := e.core.DNSPresent(ctx, sdk.DNSChallenge{OperationID: "p-1", FQDN: zoneName(fx.Zone, "_acme-challenge.app"), Value: "challenge"}); err != nil {
-			t.Fatalf("present: %v", err)
-		}
-		before := ofType(fx.Records(), "TXT")
-		for i, recs := range [][]sdk.Record{
-			{{Name: app, Type: "A", Value: "203.0.113.10"}},
-			{}, // the complete set is empty: owned A records go, TXT stays
-		} {
-			req := sdk.ConvergeRequest{OperationID: fmt.Sprintf("conv-%d", i), Records: recs}
-			if _, err := e.core.DNSConverge(ctx, req); err != nil {
-				t.Fatalf("converge: %v", err)
-			}
-			if got := ofType(fx.Records(), "TXT"); !slices.Equal(got, before) {
-				t.Errorf("converge #%d touched TXT records (section 7.2): %v became %v", i, before, got)
-			}
-		}
-	})
-}
-
-// --- certificates ---
-
-func newCSR(domains []string) (string, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", err
-	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: domains[0]}, DNSNames: domains,
-	}, key)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), nil
-}
-
-func (tg Target) certDomains(inst Instance) []string {
-	if inst.Certificates != nil && len(inst.Certificates.Domains) > 0 {
-		return inst.Certificates.Domains
-	}
-	return []string{"app.example.com"}
-}
-
-func (tg Target) testCertificates(t testing.TB, run runner) {
-	run(t, "sign_and_repeat", func(t testing.TB) {
-		e := tg.newEnv(t, nil)
-		ctx := testCtx(t)
-		domains := tg.certDomains(e.inst)
-		csr, err := newCSR(domains)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := sdk.SignRequest{OperationID: "sign-1", Domains: domains, CSRPEM: csr}
-		for i := 0; i < 2; i++ { // the second call repeats the operation
-			res, err := e.core.Sign(ctx, req)
-			if err != nil {
-				t.Fatalf("sign #%d: %v", i, err)
-			}
-			blk, _ := pem.Decode([]byte(res.ChainPEM))
-			if blk == nil || blk.Type != "CERTIFICATE" {
-				t.Errorf("sign #%d: chain_pem holds no PEM certificate", i)
-			}
-			if !res.NotAfter.After(time.Now()) || res.NotAfter.Location() != time.UTC {
-				t.Errorf("sign #%d: not_after %v must be in the future and in UTC", i, res.NotAfter)
-			}
-		}
-	})
 }
 
 // --- closed connection ---
@@ -778,12 +477,6 @@ func (s *spy) Cleanup(ctx context.Context, c sdk.DNSChallenge) error {
 	return s.dns.Cleanup(ctx, c)
 }
 
-func (s *spy) Converge(ctx context.Context, r sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-	signal(s.entered)
-	defer signal(s.returned)
-	return s.dns.Converge(ctx, r)
-}
-
 func (s *spy) Sign(ctx context.Context, r sdk.SignRequest) (sdk.SignResponse, error) {
 	signal(s.entered)
 	defer signal(s.returned)
@@ -804,23 +497,18 @@ func (tg Target) testClosedConnection(t testing.TB, run runner, hasDNS, hasCerts
 	}
 	calls := []hookCall{
 		{"dns/present", hasDNS, func(ctx context.Context, e *env) error {
-			return e.core.DNSPresent(ctx, sdk.DNSChallenge{OperationID: "h-1", FQDN: zoneName(e.inst.DNS.Zone, "_acme-challenge.hang"), Value: "v"})
+			return e.core.DNSPresent(ctx, challenge(zoneHost(e.inst.DNS.Zone, "hang"), "h-1"))
 		}},
 		{"dns/cleanup", hasDNS, func(ctx context.Context, e *env) error {
-			return e.core.DNSCleanup(ctx, sdk.DNSChallenge{OperationID: "h-2", FQDN: zoneName(e.inst.DNS.Zone, "_acme-challenge.hang"), Value: "v"})
-		}},
-		{"dns/converge", hasDNS, func(ctx context.Context, e *env) error {
-			_, err := e.core.DNSConverge(ctx, sdk.ConvergeRequest{OperationID: "h-3",
-				Records: []sdk.Record{{Name: zoneName(e.inst.DNS.Zone, "hang"), Type: "A", Value: "203.0.113.9"}}})
-			return err
+			return e.core.DNSCleanup(ctx, challenge(zoneHost(e.inst.DNS.Zone, "hang"), "h-2"))
 		}},
 		{"certificates/sign", hasCerts, func(ctx context.Context, e *env) error {
-			domains := tg.certDomains(e.inst)
-			csr, err := newCSR(domains)
+			host := tg.certHost(e.inst)
+			csr, err := newCSR(host)
 			if err != nil {
 				return err
 			}
-			_, err = e.core.Sign(ctx, sdk.SignRequest{OperationID: "h-4", Domains: domains, CSRPEM: csr})
+			_, err = e.core.Sign(ctx, sdk.SignRequest{Host: host, CSRPEM: csr})
 			return err
 		}},
 	}
@@ -911,23 +599,23 @@ func (tg Target) testSecrets(t testing.TB, hasDNS, hasCerts bool) {
 		_ = e.core.Tick(ctx)
 		_ = e.core.Health(ctx)
 		if hasDNS {
-			fqdn := zoneName(e.inst.DNS.Zone, "_acme-challenge.secret")
-			ch := sdk.DNSChallenge{OperationID: "s-1", FQDN: fqdn, Value: "v"}
+			ch := challenge(zoneHost(e.inst.DNS.Zone, "secret"), "s-1")
 			_ = e.core.DNSPresent(ctx, ch)
 			_ = e.core.DNSCleanup(ctx, ch)
-			_ = e.core.DNSPresent(ctx, sdk.DNSChallenge{OperationID: "s-2", FQDN: "_acme-challenge.nowhere.invalid.", Value: "v"})
-			_, _ = e.core.DNSConverge(ctx, sdk.ConvergeRequest{OperationID: "s-3",
-				Records: []sdk.Record{{Name: zoneName(e.inst.DNS.Zone, "s"), Type: "A", Value: "203.0.113.5"}, {Name: "x.invalid.", Type: "A", Value: "203.0.113.6"}}})
-			if resp, err := e.core.Raw(ctx, "POST", sdk.HookPrefix+"/dns/present", nil, []byte(`{"operation_id":"s-4"}`)); err == nil && resp.Status >= 400 {
+			_ = e.core.DNSPresent(ctx, challenge("nowhere.invalid", "s-2"))
+			if resp, err := e.core.Raw(ctx, "POST", sdk.HookDNSPresent, nil, []byte(`{"host":"s-4"}`)); err == nil && resp.Status >= 400 {
 				_ = e.core.recordError(resp)
 			}
 		}
 		if hasCerts {
-			domains := tg.certDomains(e.inst)
-			if csr, err := newCSR(domains); err == nil {
-				_, _ = e.core.Sign(ctx, sdk.SignRequest{OperationID: "s-5", Domains: domains, CSRPEM: csr})
+			host := tg.certHost(e.inst)
+			if csr, err := newCSR(host); err == nil {
+				_, _ = e.core.Sign(ctx, sdk.SignRequest{Host: host, CSRPEM: csr})
 			}
-			_, _ = e.core.Sign(ctx, sdk.SignRequest{OperationID: "s-6", Domains: domains, CSRPEM: "garbage"})
+			_, _ = e.core.Sign(ctx, sdk.SignRequest{Host: host, CSRPEM: "garbage"})
+			if csr, err := newCSR(tg.certRefused(e.inst)); err == nil {
+				_, _ = e.core.Sign(ctx, sdk.SignRequest{Host: tg.certRefused(e.inst), CSRPEM: csr})
+			}
 		}
 		for _, name := range tg.Manifest.Actions {
 			lines, _ := e.core.Action(ctx, name, nil)

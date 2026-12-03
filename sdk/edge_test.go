@@ -52,6 +52,23 @@ func TestEdgeConvergeAnswersFromTheFake(t *testing.T) {
 	}
 }
 
+func TestEdgeKindsProxiedAndDirectAndAddress(t *testing.T) {
+	core := edgeCore(t, nil)
+	fake := sdktest.NewFakeEdge(map[string]sdk.EdgeAnswer{
+		"a.example.com": {Kind: sdk.EdgeKindProxied, Error: "the zone's SSL/TLS mode is Flexible"},
+		"b.example.com": {Kind: sdk.EdgeKindDirect, Detail: "record not made by Podos"},
+	})
+	core.StartReady(fake.Plugin("t-edge", "0.1.0"))
+	res, err := core.EdgeConverge(t.Context(), sdk.EdgeRequest{ServerID: "s1", Address: "192.0.2.10", Hosts: []sdk.EdgeHost{
+		{Host: "a.example.com"}, {Host: "b.example.com"}, {Host: "*.example.com"}}})
+	if err != nil || len(res.Hosts) != 3 || res.Hosts[0].Kind != "proxied" || res.Hosts[0].Error == "" || res.Hosts[1].Kind != "direct" {
+		t.Fatalf("converge: %+v %v", res, err)
+	}
+	if rq := fake.Requests(); len(rq) != 1 || rq[0].Address != "192.0.2.10" || rq[0].Hosts[2].Host != "*.example.com" {
+		t.Fatalf("requests: %+v", rq)
+	}
+}
+
 func TestEdgeConvergeRefusals(t *testing.T) {
 	core := edgeCore(t, nil)
 	core.StartReady(sdktest.NewFakeEdge(nil).Plugin("t-edge", "0.1.0"))
@@ -93,7 +110,7 @@ func TestActionLastLineCarriesSet(t *testing.T) {
 	core := edgeCore(t, nil)
 	p := sdktest.NewFakeEdge(nil).Plugin("t-edge", "0.1.0")
 	p.Actions["big"] = func(_ context.Context, _ sdk.Args, out sdk.LineWriter) error {
-		return sdk.SetResult(out, map[string]string{"k": strings.Repeat("x", sdk.MaxText+1)})
+		return sdk.SetResult(out, map[string]string{"k": strings.Repeat("x", sdk.MaxSetValue+1)})
 	}
 	p.Actions["failing"] = func(_ context.Context, _ sdk.Args, out sdk.LineWriter) error {
 		_ = sdk.SetResult(out, map[string]string{"never": "sent"})

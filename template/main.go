@@ -71,12 +71,6 @@ func (d *dnsPlugin) Cleanup(ctx context.Context, c sdk.DNSChallenge) error {
 	return d.prov.removeTXT(ctx, c.FQDN, c.Value)
 }
 
-// Converge makes the provider hold the records Podos wants.
-func (d *dnsPlugin) Converge(ctx context.Context, r sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-	res, err := d.prov.converge(ctx, r.Records)
-	return sdk.ConvergeResponse{Records: res}, err
-}
-
 // check is an example action: each Line is streamed to the user.
 func (d *dnsPlugin) check(ctx context.Context, _ sdk.Args, out sdk.LineWriter) error {
 	if err := out.Line("checking the fake provider"); err != nil {

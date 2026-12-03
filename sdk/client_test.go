@@ -448,10 +448,19 @@ func TestArgsUnmarshal(t *testing.T) {
 	}
 }
 
-func TestSignResponseWritesUTC(t *testing.T) {
-	loc := time.FixedZone("x", 3600)
-	b := mustJSON(t, sdk.SignResponse{ChainPEM: "c", NotAfter: time.Date(2041, 11, 10, 1, 0, 0, 0, loc)})
-	if !strings.Contains(string(b), `"not_after":"2041-11-10T00:00:00Z"`) {
-		t.Fatalf("not UTC: %s", b)
+func TestProviderWireNames(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{sdk.DNSChallenge{Host: "h", FQDN: "f", Value: "v"}, `{"host":"h","fqdn":"f","value":"v"}`},
+		{sdk.SignRequest{Host: "h", CSRPEM: "c"}, `{"host":"h","csr_pem":"c"}`},
+		{sdk.SignResponse{ChainPEM: "c"}, `{"chain_pem":"c"}`},
+		{sdk.EdgeRequest{ServerID: "s", Hosts: []sdk.EdgeHost{}, Address: "192.0.2.1"}, `{"server_id":"s","hosts":[],"address":"192.0.2.1"}`},
+		{sdk.EdgeRequest{ServerID: "s", Hosts: []sdk.EdgeHost{}}, `{"server_id":"s","hosts":[]}`},
+	} {
+		if got := string(mustJSON(t, c.v)); got != c.want {
+			t.Errorf("%T: %s, want %s", c.v, got, c.want)
+		}
 	}
 }

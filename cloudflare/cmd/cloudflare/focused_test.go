@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -186,15 +187,21 @@ func TestDisconnectSaysWhatStaysWhenTheAPIFails(t *testing.T) {
 	}
 }
 
-func TestTunnelOffMakesEveryHostOutside(t *testing.T) {
+func TestTunnelOffWithoutAnAddressIsOutsideForEveryHost(t *testing.T) {
 	e := newEnv(t, envOpts{tunnel: "off"})
 	e.fake.AddZone("example.com", "acct1")
 	lines, set, err := e.action("connect")
 	if err != nil || set["tunnel_id"] != "" || len(e.fake.Tunnels()) != 0 {
 		t.Fatalf("connect with the tunnel off: %v %v %v", lines, set, err)
 	}
-	if got := kinds(e.converge("app.example.com", "x.nozone.net")); got != "app.example.com=outside x.nozone.net=outside" {
-		t.Fatal(got)
+	got := e.converge("app.example.com", "x.nozone.net")
+	// outside, never refused: a refusal would hold a working host
+	if kinds(got) != "app.example.com=outside x.nozone.net=outside" ||
+		got[0].Detail != "this connection has no address: run podos cloudflare connect again" {
+		t.Fatalf("%v", got)
+	}
+	if len(e.fake.Records("example.com")) != 0 {
+		t.Fatal("a record was made without an address")
 	}
 	if e.p.sup != nil {
 		t.Fatal("cloudflared must not run with the tunnel off")
@@ -205,7 +212,7 @@ func TestSecondHelloWithoutSecretsKeepsTheToken(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	e.fake.AddZone("example.com", "acct1")
 	cfg := sdk.NewConfig(map[string]any{
-		"settings": map[string]any{"tunnel": "on"}, "server_id": testServerID, "connection": "project/shop", "edge_target": edgeTarget,
+		"settings": map[string]any{"tunnel": "on"}, "server_id": testServerID, "connection": "project/shop", "connection_id": connectionID, "edge_target": edgeTarget,
 	}, "secrets")
 	if err := e.p.configChanged(context.Background(), cfg, 2); err != nil {
 		t.Fatal(err)
@@ -224,5 +231,20 @@ func TestConvergeIsOnlyAskedAboutItsOwnServer(t *testing.T) {
 	_, err := e.core.EdgeConverge(context.Background(), sdk.EdgeRequest{ServerID: otherServer})
 	if err == nil {
 		t.Fatal("a request for another server id must be refused")
+	}
+}
+
+func TestListFailsAfterTwentyPagesWhenThereAreMore(t *testing.T) {
+	pages := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"result":[],"result_info":{"page":1,"total_pages":21}}`))
+	}))
+	defer srv.Close()
+	c, _ := newTestClient(srv.URL, true)
+	err := c.list(context.Background(), "test", "/zones", nil, func(json.RawMessage) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "more than 20 pages of records") || pages != 20 {
+		t.Fatalf("err %v after %d pages", err, pages)
 	}
 }

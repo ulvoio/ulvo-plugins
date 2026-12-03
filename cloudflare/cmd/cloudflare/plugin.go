@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"sort"
@@ -35,6 +36,14 @@ type options struct {
 	restTTL   time.Duration // a converge with the same hosts is answered from memory this long
 	retryWait time.Duration // between the attempts to delete a tunnel (code 1022)
 	sleep     func(context.Context, time.Duration) error
+	// dns/present: how the value is looked for after the record is made
+	// (M8): every dnsPoll for at most dnsWait, then dnsGrace more.
+	lookupTXT func(ctx context.Context, name string) ([]string, error)
+	dnsSleep  func(context.Context, time.Duration) error
+	dnsPoll   time.Duration
+	dnsWait   time.Duration
+	dnsGrace  time.Duration
+	dnsLimit  time.Duration // the whole wait, lookups included, ends by then
 }
 
 func (o options) withDefaults() options {
@@ -62,6 +71,24 @@ func (o options) withDefaults() options {
 	if o.retryWait == 0 {
 		o.retryWait = 5 * time.Second
 	}
+	if o.lookupTXT == nil {
+		o.lookupTXT = net.DefaultResolver.LookupTXT
+	}
+	if o.dnsSleep == nil {
+		o.dnsSleep = sleepCtx
+	}
+	if o.dnsPoll == 0 {
+		o.dnsPoll = 2 * time.Second
+	}
+	if o.dnsWait == 0 {
+		o.dnsWait = 90 * time.Second
+	}
+	if o.dnsGrace == 0 {
+		o.dnsGrace = 5 * time.Second
+	}
+	if o.dnsLimit == 0 {
+		o.dnsLimit = 100 * time.Second
+	}
 	return o
 }
 
@@ -86,6 +113,17 @@ type plugin struct {
 	lastErr       string
 	cache         cacheEntry
 	sup           *supervisor
+
+	// connID is the connection's scope from hello, in the form that goes into
+	// comments (see commentScope).
+	connID string
+	// What the tunnel-off mode learned, for status (memory only).
+	lastAddress  string
+	hostState    map[string]sdk.EdgeAnswer
+	zoneModes    map[string]string // zone name -> SSL/TLS mode, "" when not readable
+	denySettings bool              // the last read of a zone's SSL/TLS mode was refused
+	denySign     bool              // the last certificate request was refused
+	denyDNS      bool              // the last list or write of records was refused
 }
 
 func newPlugin(o options) *plugin {
@@ -94,8 +132,9 @@ func newPlugin(o options) *plugin {
 
 func (p *plugin) sdkPlugin() sdk.Plugin {
 	return sdk.Plugin{
-		Name: pluginName, Version: pluginVersion, ExtensionPoints: []string{sdk.ExtEdge},
-		Edge: p, ConfigChanged: p.configChanged,
+		Name: pluginName, Version: pluginVersion,
+		ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
+		Edge:            p, DNS: p, Certificates: p, ConfigChanged: p.configChanged,
 		Actions: map[string]sdk.Action{"connect": p.connect, "status": p.status, "disconnect": p.disconnect},
 	}
 }
@@ -119,6 +158,10 @@ func (p *plugin) configChanged(ctx context.Context, cfg sdk.Config, _ int) error
 	} else {
 		p.serverID = id
 	}
+	if cfg.ConnectionID() == "" {
+		return fmt.Errorf("the connection id in hello is empty")
+	}
+	p.connID = commentScope(cfg.ConnectionID())
 	p.connection = cfg.Connection()
 	p.edgeTarget = cfg.EdgeTarget()
 	s := cfg.Settings()
@@ -279,7 +322,7 @@ func (p *plugin) connect(ctx context.Context, _ sdk.Args, out sdk.LineWriter) er
 	}
 	p.accountID = account
 	_ = p.say(out, "account: %s", account)
-	set := map[string]string{"account_id": account, "zones": joinClipped(names, 300)}
+	set := map[string]string{"account_id": account, "zones": joinClipped(names, sdk.MaxSetValue)}
 	if p.tunnelOn {
 		t, err := p.ensureTunnel(ctx, out)
 		if err != nil {
@@ -310,11 +353,23 @@ func orNone(s string) string {
 	return s
 }
 
-// joinClipped joins whole names with commas up to n bytes.
+// zonesClipMarker ends a zones list that did not fit: the core then never
+// believes a host outside the list.
+const zonesClipMarker = "..."
+
+// joinClipped joins whole names with commas up to n bytes. A list that does
+// not fit ends with the element "..." (still within n bytes).
 func joinClipped(names []string, n int) string {
+	total := len(names) - 1
+	for _, s := range names {
+		total += len(s)
+	}
+	if total <= n {
+		return strings.Join(names, ",")
+	}
 	var b strings.Builder
 	for _, s := range names {
-		if b.Len()+len(s)+1 > n {
+		if b.Len()+len(s)+1+len(zonesClipMarker) > n {
 			break
 		}
 		if b.Len() > 0 {
@@ -322,6 +377,10 @@ func joinClipped(names []string, n int) string {
 		}
 		b.WriteString(s)
 	}
+	if b.Len() > 0 {
+		b.WriteByte(',')
+	}
+	b.WriteString(zonesClipMarker)
 	return b.String()
 }
 
@@ -341,7 +400,7 @@ func (p *plugin) pickAccount(zones []zone) (string, error) {
 			return id, nil
 		}
 	case 0:
-		return "", fmt.Errorf("the token sees no zone: give it Zone:Read and DNS:Edit on the zone")
+		return "", fmt.Errorf("the token sees no zone: give it Zone, Zone, Read and Zone, DNS, Edit on the zone")
 	}
 	return "", fmt.Errorf("the token sees zones of %d accounts: use a token that sees the zones of one account", len(seen))
 }
@@ -416,7 +475,7 @@ func (p *plugin) leftovers(ctx context.Context, out sdk.LineWriter, zones []zone
 			continue
 		}
 		for _, r := range recs {
-			if r.Comment != p.mark() {
+			if r.Comment != p.tunnelMark() {
 				say("leftover record of another server id: %s in %s (%s); not removed", r.Name, z.Name, r.Comment)
 			}
 		}

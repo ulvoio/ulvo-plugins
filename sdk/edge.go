@@ -17,6 +17,9 @@ const (
 	// MaxText is the longest detail, error or action line, in bytes. The SDK
 	// clips what a plugin writes; the core clips what it reads.
 	MaxText = 300
+	// MaxSetValue is the longest value of the `set` of an action's last line
+	// (a list of zones needs more than MaxText); the whole line must fit 4 KiB.
+	MaxSetValue = 3500
 )
 
 // Kinds of an EdgeAnswer. Each has one meaning for every answer a provider
@@ -32,17 +35,24 @@ const (
 //     something: the name is not valid or lies too deep under its zone, the
 //     token lacks a permission, or the connection is not finished.
 //   - pending: work is under way; the next converge tells.
+//   - proxied: the provider made (or kept) a record that points at
+//     EdgeRequest.Address and the provider's proxy carries the visitors. Error
+//     is a fault the host is served with.
+//   - direct: the same record, visitors reach the server itself (DNS only).
 const (
 	EdgeKindEdge    = "edge"
 	EdgeKindOutside = "outside"
 	EdgeKindPending = "pending"
 	EdgeKindRefused = "refused"
+	EdgeKindProxied = "proxied"
+	EdgeKindDirect  = "direct"
 )
 
 // EdgeRequest is the body of edge/converge.
 type EdgeRequest struct {
 	ServerID string     `json:"server_id"`
-	Hosts    []EdgeHost `json:"hosts"` // the full desired state of THIS connection
+	Hosts    []EdgeHost `json:"hosts"`             // the full desired state of THIS connection; may hold "*.name"
+	Address  string     `json:"address,omitempty"` // the connection's public address; empty with the tunnel on
 }
 
 // EdgeHost is one name the provider is asked to bring to the edge.
@@ -60,7 +70,7 @@ type EdgeResponse struct {
 // EdgeAnswer is the state of one host.
 type EdgeAnswer struct {
 	Host   string `json:"host"`
-	Kind   string `json:"kind"` // edge, outside, pending, refused
+	Kind   string `json:"kind"` // edge, outside, pending, refused, proxied, direct
 	Detail string `json:"detail,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
@@ -99,7 +109,7 @@ type EdgeProvider interface {
 // table names as non-secret fields. Call it from an Action before returning
 // nil; the last call wins. It returns an error when out is not the writer the
 // SDK gave the action, or when the map is too large (at most 16 entries, a
-// key of at most 64 bytes and a value of at most MaxText bytes).
+// key of at most 64 bytes and a value of at most MaxSetValue bytes).
 func SetResult(out LineWriter, set map[string]string) error {
 	lw, ok := out.(*lineWriter)
 	if !ok {
@@ -109,7 +119,7 @@ func SetResult(out LineWriter, set map[string]string) error {
 		return Errorf(CodeInvalid, "set has more than %d entries", maxSetEntries)
 	}
 	for k, v := range set {
-		if k == "" || len(k) > maxSetKey || len(v) > MaxText {
+		if k == "" || len(k) > maxSetKey || len(v) > MaxSetValue {
 			return Errorf(CodeInvalid, "set key or value too long")
 		}
 	}

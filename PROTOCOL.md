@@ -155,9 +155,12 @@ Answer:
   the connection closes.
 - **Repeats.** The core may send any hook again: after a timeout, after a
   restart of either side, or at any other time. Every hook must be safe to
-  repeat. Hooks that change something carry an `operation_id`; the same
-  `operation_id` means the same operation. It is required, matches
-  `[A-Za-z0-9._-]{1,128}`, and a hook without it answers `invalid`.
+  repeat. The `proxy` hooks that change something carry an `operation_id`;
+  the same `operation_id` means the same operation. It is required, matches
+  `[A-Za-z0-9._-]{1,128}`, and a hook without it answers `invalid`. The
+  `dns`, `certificates` and `edge` hooks carry none (protocol 0.4): they
+  are repeatable by what they say (the same value, the same request, the
+  full desired state).
 - **Order.** The core sends at most one hook of the same extension point to
   a plugin at a time. Hooks of different extension points may overlap.
 - **Failure.** When a hook fails or the plugin is not ready, the state the
@@ -276,9 +279,8 @@ when the capability of the same name is granted.
 | `POST /config-changed` | all | 10 s |
 | `POST /tick` | all | 60 s |
 | `POST /action/NAME` | all | 600 s, streamed |
-| `POST /dns/present` | `dns` | 60 s |
+| `POST /dns/present` | `dns` | 120 s |
 | `POST /dns/cleanup` | `dns` | 60 s |
-| `POST /dns/converge` | `dns` | 120 s |
 | `POST /certificates/sign` | `certificates` | 60 s |
 | `POST /edge/converge` | `edge` | 120 s (section 18) |
 | `POST /proxy/apply` | `proxy` | 30 s (section 13) |
@@ -312,79 +314,70 @@ when the capability of the same name is granted.
 
 ### 7.2 `dns`
 
-`POST /dns/present` and `POST /dns/cleanup`, for ACME DNS validation:
+`POST /dns/present` and `POST /dns/cleanup`, for ACME DNS-01 validation. The
+core calls them only for a host it serves as `direct` (section 18.4), on the
+instance of that host's connection, and builds the name itself:
 
 ```json
-{"operation_id": "7f3c…", "fqdn": "_acme-challenge.app.example.com.", "value": "gfj9Xq…"}
+{"host": "*.app.example.com", "fqdn": "_acme-challenge.app.example.com", "value": "43 characters of base64url"}
 ```
 
-- `present` must have created the TXT record at the provider before it
-  answers. It adds the value next to other values of the same name and
-  never replaces them (a wildcard and its apex need two values).
-- `cleanup` removes exactly this value. A value or a zone that does not
-  exist is a success.
-- `fqdn` and `value` are required.
+- `host` is the asked host, `*.name` for a wildcard. `fqdn` is
+  `_acme-challenge.` and the base name of the host (the name without
+  `*.`), with no trailing dot. `value` is exactly 43 characters of
+  base64url. The SDK checks the shape and answers `invalid` otherwise; a
+  plugin still refuses an `fqdn` that is not the challenge name of `host`.
+- `present` creates the TXT record (TTL 60, marked as made by Podos) and
+  answers only when the value is visible to the plugin's own resolver. It
+  asks the resolver only after the record exists, so that no negative answer
+  is cached. Cloudflare's plugin asks at once, then every 2 seconds for at
+  most 90 seconds, then once more after 5 seconds, and fails with `failed`
+  and "not visible yet" (an ordinary failed order: the core backs off). The
+  deadline is 120 seconds. It adds the value next to other values of the same
+  name and never replaces them; a repeat of the same value is a success.
+- `cleanup` deletes only a TXT record that carries the plugin's mark, with
+  that name and that exact value. A value, a record or a zone that does not
+  exist is a success. The core calls it for every challenge it presented,
+  however the authorization ended.
 - The plugin finds the zone by asking the provider for its zones, not by
-  cutting the name.
-- A name in no zone of the account answers `not_applicable`.
-- The core waits for the record to be visible itself; the plugin does not.
+  cutting the name. A name in no zone of the token answers `not_applicable`
+  (`present`); `cleanup` of such a name succeeds.
+- The mark of Cloudflare's records is `podos:<server id>:<connection id>`
+  (section 18.2); an A record adds `:<address>`. A plugin that writes
+  records puts its connection's scope into the mark, so that two
+  connections with a token for one zone never touch each other's records.
 
-`POST /dns/converge`, for the records of manifest `domains`:
-
-```json
-{
-  "operation_id": "a91e…",
-  "records": [
-    {"name": "app.example.com.", "type": "A", "value": "203.0.113.10"},
-    {"name": "app.example.com.", "type": "AAAA", "value": "2001:db8::10"}
-  ]
-}
-```
-
-Answer:
-
-```json
-{"records": [
-  {"name": "app.example.com.", "type": "A", "state": "ok", "proxied": true},
-  {"name": "app.example.com.", "type": "AAAA", "state": "conflict", "message": "record exists and is not managed by Podos"}
-]}
-```
-
-- `records` is the complete set Podos wants at this provider. `type` is
-  `A`, `AAAA` or `CNAME` in protocol 0.1. `converge` never creates, changes
-  or deletes a TXT record: those belong to `present` and `cleanup`.
-- The plugin marks every record it creates as owned by Podos, in the
-  provider's own way (a comment or a tag), and changes or deletes only
-  records with that mark. A record of the same name and type without the
-  mark is a `conflict` and stays untouched.
-- Owned records that are no longer in the set are deleted.
-- `state` is `ok`, `conflict`, `not_applicable` (no zone for this name) or
-  `failed`. `proxied` tells the core that visitors reach the server through
-  the provider's proxy, which matters for certificates.
+There is no `dns/converge`: the plugin that answers how a host is carried
+makes its record in `edge/converge` (section 18.4).
 
 ### 7.3 `certificates`
 
-`POST /certificates/sign`:
+`POST /certificates/sign`. The core calls it only for a host it serves as
+`proxied`, on the instance of that host's connection:
 
 ```json
-{"operation_id": "c02b…", "domains": ["app.example.com"], "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…"}
+{"host": "app.example.com", "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…"}
 ```
 
-Answer `{"chain_pem": "…", "not_after": "2041-11-10T00:00:00Z", "publicly_trusted": false}`.
+Answer `{"chain_pem": "-----BEGIN CERTIFICATE-----…"}`, at most 16 KiB.
 
-- The core makes the key and the request. The private key never leaves the
-  core.
-- The core checks the answer: the chain matches its key, covers exactly
-  `domains` and is valid now. Otherwise it is discarded.
-- `not_applicable` means this provider does not issue for these domains;
-  the core then uses ACME (with `dns` validation when a `dns` provider is
-  granted) or the service's other TLS mode.
-- `publicly_trusted: false` marks a certificate browsers do not accept (for
-  example a Cloudflare Origin CA certificate). The core uses such a
-  certificate only for a domain whose record a `dns` provider reported as
-  `proxied`.
-- The core asks again before `not_after`; the plugin keeps no renewal
-  timer.
+- The core makes the key (ECDSA P-256) and the request. The private key
+  never leaves the core. The request is at most 4 KiB, holds one
+  certificate request, and its DNS names are exactly `[host]`; the SDK
+  checks that and answers `invalid` otherwise.
+- The core checks the answer: a leaf whose public key is the request's, DNS
+  names exactly the one asked, not yet expired and at most 100 days long.
+  It checks no chain. Otherwise the answer is discarded.
+- `not_applicable` means this provider does not issue for this host (a name
+  in no zone of the token).
+- Cloudflare's plugin sends `POST /certificates` with `request_type:
+  origin-ecc`, `hostnames: [host]` and `requested_validity: 90`. A 403 is
+  `failed` with "the token lacks SSL and Certificates, Edit". There is no
+  revoke call.
+- A certificate of this kind is trusted by Cloudflare's edge only; the core
+  uses it only for a host the provider answered `proxied`.
+- The core asks again at two thirds of the validity; the plugin keeps no
+  renewal timer.
 
 ### 7.4 `ingress-policy` and `firewall-sources`
 
@@ -395,7 +388,7 @@ These have no hooks of their own. The plugin publishes with the plugin API
 
 | Capability | Allows |
 |---|---|
-| `dns` | The `dns` hooks: Podos lets the plugin create validation records and the records of deployed domains. |
+| `dns` | The `dns` hooks: Podos lets the plugin create and delete the DNS-01 validation records. |
 | `certificates` | The `certificates` hook: Podos may use certificates signed through the plugin. |
 | `ingress-policy` | `PUT`/`DELETE /ingress-policy`, `POST /client-certificates`. |
 | `firewall-sources` | `PUT`/`DELETE /firewall-sources/NAME`. |
@@ -424,7 +417,7 @@ cpus = 0.25
 name = "api_token"               # [a-z][a-z0-9_]{0,30}
 type = "secret"
 label = "API token"
-description = "Token with Zone:Read and DNS:Edit for the zones to manage."
+description = "Token with Zone, Zone, Read and Zone, DNS, Edit for the zones to manage."
 required = true
 
 [[config]]
@@ -572,10 +565,12 @@ podos plugin install acme/backup
 The SDK contains a fake core and a test suite. A plugin passes when, for
 each extension point it implements: `hello` negotiates a version and exits
 on `unsupported_version`; every hook is safe to repeat with the same
-`operation_id`; clean-up of a missing object succeeds; a closed connection
-stops the work; `dns/present` keeps a second value of the same name;
-`dns/converge` leaves unmarked records alone; no secret from the
-configuration appears in the log or in an error `message`.
+`operation_id` (proxy) or repeats by what it says; clean-up of a missing
+object succeeds; a closed connection stops the work; `dns/present` keeps a
+second value of the same name; `dns/cleanup` leaves a record the plugin did
+not make alone; `certificates/sign` signs for the host and refuses a request
+for another name; no secret from the configuration appears in the log or in
+an error `message`.
 
 ## 13. The kind `proxy` (protocol 0.3)
 
@@ -1481,8 +1476,11 @@ line of the list "what the proxy is told".
 A provider plugin (manifest `kind = "provider"`, the kind of sections 1 to
 12) may list the extension point `edge`: it brings visitors to the server from
 outside, for example through a tunnel, to the proxy's edge listener
-(section 13.14). The first such plugin is Cloudflare. The capability is
-`edge`; the hook is `POST /hook/v0/edge/converge`. What a provider instance
+(section 13.14), or it makes the DNS records that point visitors at the
+server's address. The first such plugin is Cloudflare. A provider may also
+list `dns` and `certificates` (sections 7.2 and 7.3). The capabilities are the
+points' names; the hooks are `POST /hook/v0/edge/converge`, `dns/present`,
+`dns/cleanup` and `certificates/sign`. What a provider instance
 may do, with which limits, and the one request header its visitors' addresses
 come in, are in the core's own table of known providers, never in the
 manifest or in `hello`.
@@ -1498,8 +1496,10 @@ connection's settings only. An instance cannot reach another one. The
 ### 18.2 `hello` of an instance
 
 `hello` is as in section 4 with `protocols: ["0.4"]` and
-`extension_points: ["edge"]`. The answer grants `capabilities: ["edge"]` and
-its `config` is not the manifest's flat set of fields but:
+`extension_points` as the plugin lists them (Cloudflare: `["edge", "dns",
+"certificates"]`). The answer grants the capabilities of the core's table
+entry for that plugin (no longer a fixed list); an image that does not list
+every point of the entry is refused. Its `config` is not the manifest's flat set of fields but:
 
 | Key | Meaning |
 |---|---|
@@ -1507,11 +1507,13 @@ its `config` is not the manifest's flat set of fields but:
 | `secrets` | object of text: the secret values. Only in the FIRST `hello` of a container run; a second `hello` of the same run (the run is the container, not the socket connection) is answered without it |
 | `server_id` | 32 lower-case hex digits, the server's id. Never a secret. A restored server makes a new one |
 | `connection` | `default` or `project/NAME`: a label for words only |
+| `connection_id` | the connection's scope: `default` for the server's own, else the project's ID (never its name). A plugin that writes records puts it into their mark. At most the plugin's own limit for a comment applies: Cloudflare's plugin keeps an id of up to 40 characters as it is and shortens a longer one to its first 31 characters, `~` and 8 hex digits of its SHA-256 |
 | `edge_target` | `host:port` of the edge listener, for the plugin's tunnel |
 
 `secret_fields` is always `["secrets"]`, also when `secrets` is absent. The
 SDK reads these with `Config.Settings`, `Config.Secret(name)`,
-`Config.ServerID`, `Config.Connection` and `Config.EdgeTarget`; a printed
+`Config.ServerID`, `Config.Connection`, `Config.ConnectionID` and
+`Config.EdgeTarget`; a printed
 `Config` shows `secrets` as `[redacted]`, and every value inside it is removed
 from log lines, errors and action output (sections 3 and 5).
 
@@ -1527,7 +1529,10 @@ this. The last line of an action may therefore carry `set`:
 ```
 
 `set` is text to text, at most 16 entries, a key of at most 64 bytes and a
-value of at most 300. It is only on a `done` line; an error line has none. The
+value of at most 3,500 (`sdk.MaxSetValue`; the line must fit 4 KiB). A list that
+does not fit is ended with the element `...` (Cloudflare's `zones`; the core
+then never believes a host outside the list). It is only on a `done` line; an
+error line has none. The
 core stores a key only when its table names it as a non-secret field of that
 plugin, and drops every other key. The SDK function is `sdk.SetResult(out,
 map)`, called from the action before it returns; the last call wins.
@@ -1535,31 +1540,83 @@ map)`, called from the action before it returns; the last call wins.
 ### 18.4 `POST /edge/converge`
 
 ```json
-{"server_id": "…", "hosts": [{"host": "app.example.com", "project": "shop", "environment": "prod"}]}
+{"server_id": "…", "hosts": [{"host": "app.example.com", "project": "shop", "environment": "prod"}], "address": "203.0.113.10"}
 ```
 
 `hosts` is the FULL desired state of this connection (at most 2000 hosts); the
 instance makes the provider hold exactly these and nothing else Podos made
-for this server id. The core sends only hosts that its project uses this
-connection for and is allowed to (the core's own rules), never a wildcard,
-the server's own name, the registry's or a host whose TLS mode is not `auto`.
+for this server id and connection. The core sends only hosts that its project
+uses this connection for and is allowed to (the core's own rules), never the
+server's own name, the registry's or a host whose TLS mode is not `auto`. A
+host may be a wildcard `*.name` when the connection has the point `dns` and
+the tunnel is off. `address` is the connection's public IPv4 address (empty
+when the tunnel is on): a connection is a tunnel or records, never both.
 Deadline 120 seconds. The answer:
 
 ```json
-{"hosts": [{"host": "app.example.com", "kind": "edge", "detail": "tunnel and record in place"}]}
+{"hosts": [{"host": "app.example.com", "kind": "proxied", "detail": "record made by Podos"}]}
 ```
 
 | `kind` | Meaning |
 |---|---|
-| `edge` | the host is served through the edge |
-| `outside` | a record of that name exists that is not ours; nothing was changed |
+| `edge` | the host is served through the tunnel |
+| `proxied` | a record points at `address` and the provider's proxy carries the visitors |
+| `direct` | a record points at `address`; visitors reach the server itself ("DNS only") |
+| `outside` | the name is not carried by this connection: no zone of the token holds it, an NS record of that name exists, or a route that is not ours |
 | `pending` | work is under way; the core asks again |
-| `refused` | the provider cannot serve the host; `error` says why |
+| `refused` | the provider cannot serve the host; `error` says why (a missing permission, a wildcard through the tunnel). It holds the host: use `outside` when a working host must keep its way |
 
-`detail` and `error` are text of at most 300 bytes, without secrets. An answer
-for a host that was not asked, and a `kind` outside the list, are dropped by
-the core. The call is repeatable; an answer never makes the core remove a
-working path (the core's rules).
+`error` with `proxied` or `direct` is a fault the host is served with (the
+zone's SSL/TLS mode, in the list below). `detail` and `error` are text of at most
+300 bytes, without secrets. An answer for a host that was not asked, and a
+`kind` outside the list, are dropped by the core. The call is repeatable; an
+answer never makes the core remove a working path (the core's rules).
+
+Cloudflare's plugin, with the tunnel off, per asked host in a zone of the
+token lists every record of that exact name:
+
+- No record, or only types other than A, AAAA, CNAME and NS: it makes
+  `A host -> address`, `proxied: true`, `ttl: 1`, comment
+  `podos:<server id>:<connection id>:<address>` (at most 100 characters),
+  and answers `pending`; the next call answers `proxied`.
+- A record of ours (that comment for this server and connection, type A,
+  content equal to the address in the comment): kept. When the request's
+  address differs, content and comment are changed in one call. `proxied` is
+  never written again, so a record turned grey in the dashboard stays grey.
+  The answer, `proxied` or `direct`, follows the record's field, with the
+  detail "record made by Podos".
+- Any other A, AAAA or CNAME of that name: never changed or deleted; the
+  answer follows its `proxied` field with the detail "record not made by
+  Podos". An NS record of the name: `outside`.
+- A wildcard host is a record named `*.name` by the same rules. With the
+  tunnel on a wildcard is `refused` ("a wildcard cannot go through the
+  tunnel").
+- A host that left the request: our A record is deleted (comment and type A;
+  the content is not asked).
+- When the plugin MAKES the record for a name that Cloudflare's free
+  certificate does not cover (two or more levels under the zone, or a
+  wildcard below the first level such as `*.a.example.com`), it makes it
+  `proxied: false` and answers `direct` with the detail "record made by
+  Podos, DNS only: Cloudflare's free certificate does not cover this name".
+  `*.example.com` stays proxied. A record that exists is read as it is.
+- Without an address, every host is `outside` with the detail "this
+  connection has no address: run podos cloudflare connect again" (never
+  `refused`: a refusal holds the host and a working host would lose its
+  renewals).
+- Once per zone and call it reads `GET /zones/ID/settings/ssl` and never sets
+  it. The mode `flexible` puts "the zone's SSL/TLS mode is Flexible: visitors
+  get a redirect loop; set it to Full (strict) in Cloudflare" into `error` of
+  every `proxied` host of the zone; the mode `off` puts "the zone's SSL/TLS
+  mode is Off: visitors cannot use HTTPS; set it to Full (strict) in
+  Cloudflare". A token
+  that cannot read the setting (code 9109 or 403) puts "the token lacks Zone
+  Settings, Read: the zone's SSL/TLS mode is not checked" into `detail`.
+
+`status` lists per host the kind and the record, per zone the mode, and each
+missing permission by name. `disconnect`, after removing the tunnel's things,
+deletes every A and TXT record that carries this server's and this
+connection's mark in the token's zones, whether the tunnel is on or off; a
+record made by hand or by another connection stays, and the action says so.
 
 ## 19. Changes from 0.3
 
@@ -1578,3 +1635,11 @@ working path (the core's rules).
   13.14).
 - `strip_headers` is a list of names applied on every listener, never a
   prefix; an unlisted `cf-*` name passes (section 13.6).
+- Round 14b, still `0.4`: the instance's `hello` config gains `connection_id`
+  (`Config.ConnectionID`); `EdgeRequest.address`; the kinds `proxied` and
+  `direct`; `hosts` may hold a wildcard (section 18.4). `dns/present` and
+  `dns/cleanup` take `{host, fqdn, value}`, `certificates/sign` takes `{host,
+  csr_pem}` and answers `{chain_pem}`; none carries an `operation_id`, and the
+  deadline of `dns/present` is 120 seconds (sections 7.2, 7.3). `dns/converge`
+  and its records, and `publicly_trusted` and `not_after` of
+  `certificates/sign`, are gone.

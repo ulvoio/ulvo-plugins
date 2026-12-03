@@ -56,7 +56,6 @@ func TestAllHooksSuccess(t *testing.T) {
 		cfgs    recorder[string]
 		present recorder[sdk.DNSChallenge]
 		cleaned recorder[sdk.DNSChallenge]
-		conv    recorder[sdk.ConvergeRequest]
 		signs   recorder[sdk.SignRequest]
 		ticks   recorder[int]
 	)
@@ -69,14 +68,10 @@ func TestAllHooksSuccess(t *testing.T) {
 	p.DNS = dnsStub{
 		present: func(_ context.Context, c sdk.DNSChallenge) error { present.add(c); return nil },
 		cleanup: func(_ context.Context, c sdk.DNSChallenge) error { cleaned.add(c); return nil },
-		converge: func(_ context.Context, r sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-			conv.add(r)
-			return sdk.ConvergeResponse{Records: []sdk.RecordResult{{Name: r.Records[0].Name, Type: "A", State: "ok", Proxied: true}}}, nil
-		},
 	}
 	p.Certificates = certStub(func(_ context.Context, r sdk.SignRequest) (sdk.SignResponse, error) {
 		signs.add(r)
-		return sdk.SignResponse{ChainPEM: "chain", NotAfter: time.Date(2041, 11, 10, 0, 0, 0, 0, time.UTC), PubliclyTrusted: false}, nil
+		return sdk.SignResponse{ChainPEM: "chain"}, nil
 	})
 	core := newCore(t, func(o *sdktest.Options) { o.ConfigVersion = 3 })
 	core.StartReady(p)
@@ -98,21 +93,21 @@ func TestAllHooksSuccess(t *testing.T) {
 	if err := core.Tick(ctx); err != nil || len(ticks.all()) != 1 {
 		t.Fatalf("tick: %v", err)
 	}
-	ch := sdk.DNSChallenge{OperationID: "7f3c", FQDN: "_acme-challenge.app.example.com.", Value: "gfj9Xq"}
+	ch := chal("app.example.com")
 	if err := core.DNSPresent(ctx, ch); err != nil || present.all()[0] != ch {
 		t.Fatalf("present: %v %+v", err, present.all())
 	}
 	if err := core.DNSCleanup(ctx, ch); err != nil || cleaned.all()[0] != ch {
 		t.Fatalf("cleanup: %v", err)
 	}
-	req := sdk.ConvergeRequest{OperationID: "a91e", Records: []sdk.Record{{Name: "app.example.com.", Type: "A", Value: "203.0.113.10"}}}
-	res, err := core.DNSConverge(ctx, req)
-	if err != nil || len(res.Records) != 1 || !res.Records[0].Proxied || res.Records[0].State != "ok" || !slices.Equal(conv.all()[0].Records, req.Records) {
-		t.Fatalf("converge: %+v %v", res, err)
-	}
-	sres, err := core.Sign(ctx, sdk.SignRequest{OperationID: "c02b", Domains: []string{"app.example.com"}, CSRPEM: "pem"})
-	if err != nil || sres.ChainPEM != "chain" || sres.NotAfter.Year() != 2041 || sres.PubliclyTrusted || signs.all()[0].Domains[0] != "app.example.com" {
+	sreq := sdk.SignRequest{Host: "app.example.com", CSRPEM: testCSR(t, "app.example.com")}
+	sres, err := core.Sign(ctx, sreq)
+	if err != nil || sres.ChainPEM != "chain" || signs.all()[0] != sreq {
 		t.Fatalf("sign: %+v %v", sres, err)
+	}
+	// The removed dns/converge hook is not served any more.
+	if r, err := core.Raw(ctx, "POST", sdk.HookPrefix+"/dns/converge", nil, []byte(`{}`)); err != nil || r.Status != 404 {
+		t.Fatalf("dns/converge: %v %+v", err, r)
 	}
 }
 
@@ -224,7 +219,7 @@ func TestHandlerErrorsKeepTheirCode(t *testing.T) {
 	core.StartReady(p)
 	for next := range codes {
 		cur.set(next)
-		ch := sdk.DNSChallenge{OperationID: "o", FQDN: "x.example.com.", Value: "v"}
+		ch := chal("x.example.com")
 		resp, err := core.Raw(t.Context(), "POST", sdk.HookPrefix+"/dns/present", nil, mustJSON(t, ch))
 		if err != nil {
 			t.Fatal(err)
@@ -251,7 +246,7 @@ func TestOtherErrorsBecomeFailedWithoutSecrets(t *testing.T) {
 	}}
 	core := newCore(t, nil)
 	core.StartReady(p)
-	ch := sdk.DNSChallenge{OperationID: "o", FQDN: "x.example.com.", Value: "v"}
+	ch := chal("x.example.com")
 	for _, e := range []error{
 		errors.New("GET https://api.example/zones?token=secret-value-123: 401"),
 		nil, // panic
@@ -273,12 +268,10 @@ func TestUnimplementedExtensionPointsAnswerNotFound(t *testing.T) {
 	core := newCore(t, nil)
 	core.StartReady(sdk.Plugin{Name: "t-plugin", Version: "0.1.0"})
 	ctx := t.Context()
-	ch := sdk.DNSChallenge{OperationID: "o", FQDN: "x.example.com.", Value: "v"}
+	ch := chal("x.example.com")
 	wantCode(t, "present", core.DNSPresent(ctx, ch), sdk.CodeNotFound)
 	wantCode(t, "cleanup", core.DNSCleanup(ctx, ch), sdk.CodeNotFound)
-	_, err := core.DNSConverge(ctx, sdk.ConvergeRequest{OperationID: "o"})
-	wantCode(t, "converge", err, sdk.CodeNotFound)
-	_, err = core.Sign(ctx, sdk.SignRequest{OperationID: "o", Domains: []string{"a"}, CSRPEM: "x"})
+	_, err := core.Sign(ctx, sdk.SignRequest{Host: "a.example.com", CSRPEM: testCSR(t, "a.example.com")})
 	wantCode(t, "sign", err, sdk.CodeNotFound)
 	// General hooks work without handlers.
 	for _, f := range []func() error{
@@ -319,12 +312,12 @@ func TestBodyLimit(t *testing.T) {
 
 func TestAnswerLimit(t *testing.T) {
 	p := basePlugin()
-	p.DNS = dnsStub{converge: func(context.Context, sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-		return sdk.ConvergeResponse{Records: []sdk.RecordResult{{Name: strings.Repeat("a", sdk.MaxBodyBytes), Type: "A", State: "ok"}}}, nil
-	}}
+	p.Certificates = certStub(func(context.Context, sdk.SignRequest) (sdk.SignResponse, error) {
+		return sdk.SignResponse{ChainPEM: strings.Repeat("a", sdk.MaxBodyBytes)}, nil
+	})
 	core := newCore(t, nil)
 	core.StartReady(p)
-	_, err := core.DNSConverge(t.Context(), sdk.ConvergeRequest{OperationID: "o"})
+	_, err := core.Sign(t.Context(), sdk.SignRequest{Host: "a.example.com", CSRPEM: testCSR(t, "a.example.com")})
 	wantCode(t, "answer over 1 MiB", err, sdk.CodeFailed)
 }
 
@@ -345,7 +338,7 @@ func TestUnknownFieldsAreIgnoredAndBadBodiesRefused(t *testing.T) {
 		}
 		return r
 	}
-	r := post("/dns/present", `{"operation_id":"o","fqdn":"a.example.com.","value":"v","future_field":{"x":[1]}}`)
+	r := post("/dns/present", `{"host":"a.example.com","fqdn":"_acme-challenge.a.example.com","value":"`+goodValue+`","future_field":{"x":[1]}}`)
 	if r.Status != 200 || len(got.all()) != 1 {
 		t.Fatalf("unknown field: %d %s", r.Status, r.Body)
 	}
@@ -356,12 +349,11 @@ func TestUnknownFieldsAreIgnoredAndBadBodiesRefused(t *testing.T) {
 		t.Fatalf("empty body for tick: %d", r.Status)
 	}
 	for name, body := range map[string]string{
-		"not JSON":           `{"operation_id":`,
-		"wrong type":         `{"operation_id":1}`,
-		"no operation_id":    `{"fqdn":"a.example.com.","value":"v"}`,
-		"no fqdn":            `{"operation_id":"o","value":"v"}`,
-		"no value":           `{"operation_id":"o","fqdn":"a.example.com."}`,
-		"operation_id large": `{"operation_id":"` + strings.Repeat("x", 129) + `","fqdn":"a.","value":"v"}`,
+		"not JSON":   `{"host":`,
+		"wrong type": `{"host":1}`,
+		"no host":    `{"fqdn":"_acme-challenge.a.example.com","value":"` + goodValue + `"}`,
+		"no fqdn":    `{"host":"a.example.com","value":"` + goodValue + `"}`,
+		"no value":   `{"host":"a.example.com","fqdn":"_acme-challenge.a.example.com"}`,
 	} {
 		if r := post("/dns/present", body); r.Status != 400 || !strings.Contains(string(r.Body), `"invalid"`) {
 			t.Errorf("%s: %d %s", name, r.Status, r.Body)
@@ -370,33 +362,8 @@ func TestUnknownFieldsAreIgnoredAndBadBodiesRefused(t *testing.T) {
 	if len(got.all()) != 1 {
 		t.Fatal("an invalid request reached the handler")
 	}
-	if r := post("/dns/converge", `{"operation_id":"o","records":[{"name":"a.","type":"","value":"v"}]}`); r.Status != 400 {
-		t.Errorf("converge with empty type: %d", r.Status)
-	}
-	if r := post("/certificates/sign", `{"operation_id":"o","domains":[],"csr_pem":"x"}`); r.Status != 404 {
+	if r := post("/certificates/sign", `{"host":"a.example.com","csr_pem":"x"}`); r.Status != 404 {
 		t.Errorf("sign on a plugin without certificates: %d", r.Status)
-	}
-}
-
-func TestSignRequestsAreValidated(t *testing.T) {
-	var calls recorder[int]
-	p := basePlugin()
-	p.Certificates = certStub(func(context.Context, sdk.SignRequest) (sdk.SignResponse, error) {
-		calls.add(1)
-		return sdk.SignResponse{}, nil
-	})
-	core := newCore(t, nil)
-	core.StartReady(p)
-	for _, r := range []sdk.SignRequest{
-		{Domains: []string{"a"}, CSRPEM: "x"},
-		{OperationID: "o", CSRPEM: "x"},
-		{OperationID: "o", Domains: []string{"a"}},
-	} {
-		_, err := core.Sign(t.Context(), r)
-		wantCode(t, "sign", err, sdk.CodeInvalid)
-	}
-	if len(calls.all()) != 0 {
-		t.Fatal("invalid sign request reached the handler")
 	}
 }
 
@@ -482,7 +449,7 @@ func TestClosedConnectionCancelsHandler(t *testing.T) {
 	core.StartReady(p)
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
-		_ = core.DNSPresent(ctx, sdk.DNSChallenge{OperationID: "o", FQDN: "a.example.com.", Value: "v"})
+		_ = core.DNSPresent(ctx, chal("a.example.com"))
 	}()
 	<-entered
 	cancel()
@@ -594,7 +561,7 @@ func TestShutdownIsBoundedWhenAHandlerIgnoresItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		_ = core.DNSPresent(t.Context(), sdk.DNSChallenge{OperationID: "o", FQDN: "a.example.com.", Value: "v"})
+		_ = core.DNSPresent(t.Context(), chal("a.example.com"))
 	}()
 	<-entered
 	start := time.Now()

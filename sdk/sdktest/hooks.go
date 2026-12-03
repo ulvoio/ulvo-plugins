@@ -162,13 +162,6 @@ func (c *Core) DNSCleanup(ctx context.Context, ch sdk.DNSChallenge) error {
 	return c.call(ctx, "POST", "/dns/cleanup", ch, nil)
 }
 
-// DNSConverge calls POST /hook/v0/dns/converge.
-func (c *Core) DNSConverge(ctx context.Context, req sdk.ConvergeRequest) (sdk.ConvergeResponse, error) {
-	var out sdk.ConvergeResponse
-	err := c.call(ctx, "POST", "/dns/converge", req, &out)
-	return out, err
-}
-
 // EdgeConverge calls POST /hook/v0/edge/converge (protocol 0.4).
 func (c *Core) EdgeConverge(ctx context.Context, req sdk.EdgeRequest) (sdk.EdgeResponse, error) {
 	var out sdk.EdgeResponse

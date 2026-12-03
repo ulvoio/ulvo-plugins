@@ -18,7 +18,7 @@ func (e *env) hello(settings map[string]any, token string) {
 	}
 	cfg := sdk.NewConfig(map[string]any{
 		"settings": settings, "secrets": secrets, "server_id": testServerID,
-		"connection": "project/shop", "edge_target": edgeTarget,
+		"connection": "project/shop", "connection_id": connectionID, "edge_target": edgeTarget,
 	}, "secrets")
 	if err := e.p.configChanged(context.Background(), cfg, 2); err != nil {
 		e.t.Fatal(err)
@@ -139,7 +139,7 @@ func TestTokenOfTwoAccountsOrNoZoneSaysWhatToDo(t *testing.T) {
 	}
 	e = newEnv(t, envOpts{})
 	_, _, err = e.action("connect")
-	if err == nil || !strings.Contains(err.Error(), "the token sees no zone: give it Zone:Read and DNS:Edit on the zone") {
+	if err == nil || !strings.Contains(err.Error(), "the token sees no zone: give it Zone, Zone, Read and Zone, DNS, Edit on the zone") {
 		t.Fatalf("no zone: %v", err)
 	}
 }

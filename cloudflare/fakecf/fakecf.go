@@ -1,18 +1,26 @@
 // Package fakecf is a fake Cloudflare API: just enough of the v4 API for the
 // Cloudflare provider plugin (token verify, zones, tunnels with their
-// configuration and connections, DNS records with comments) and a few faults
-// that the real one shows: 429, code 1022 on a tunnel with connections, 9109
-// on a missing permission. It is a package so that other tests (the round's
+// configuration and connections, DNS records of every type with comments,
+// several TXT records of one name, a zone's SSL/TLS mode, and the Origin CA's
+// POST /certificates, which signs with a throw-away CA) and a few faults that
+// the real one shows: 429, code 1022 on a tunnel with connections, 9109 on a
+// missing permission. It is a package so that other tests (the round's
 // proof) can import it. It never talks to the network beyond its own
 // listener.
 package fakecf
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // Zone is a zone the token can see.
@@ -80,9 +90,15 @@ type Fake struct {
 	// fail1022 is how many deletes of a tunnel answer 1022 even without
 	// connections.
 	fail1022 int
-	// Fail9109 makes every call to a zone's SSL settings answer 9109 (the
-	// plugin does not call it; kept for the proof).
+	// Fail9109 makes every call to a zone's settings answer 9109 (a token
+	// without Zone Settings, Read).
 	Fail9109 bool
+	hang     atomic.Bool       // calls block until the client gives up
+	echoFail atomic.Bool       // every call answers 500 and repeats the token
+	sslMode  map[string]string // zone id -> off, flexible, full, strict; default strict
+	ca       *x509.Certificate
+	caKey    *ecdsa.PrivateKey
+	issued   []Issued
 	// down1070 makes every tunnel call answer 1070 (the tunnel API's outage).
 	down1070 bool
 	// Redirect makes every call answer 302 to this address.
@@ -94,13 +110,25 @@ type Fake struct {
 const (
 	PermDNS    = "dns"    // zone DNS edit
 	PermTunnel = "tunnel" // account Cloudflare Tunnel edit
+	PermSSL    = "ssl"    // SSL and Certificates edit (POST /certificates)
+	// PermSettings is Zone Settings read (a plain 403 on a zone's settings;
+	// Fail9109 is the same lack with the real code).
+	PermSettings = "settings"
 )
+
+// Issued is a certificate the fake signed.
+type Issued struct {
+	Hostnames []string
+	Validity  int // the requested validity in days
+	Request   string
+	CertPEM   string
+}
 
 // New starts a fake accepting token. Close it with Close.
 func New(token string) *Fake {
 	f := &Fake{
 		Token: token, records: map[string]*Record{}, tunnels: map[string]*Tunnel{},
-		denied: map[string]bool{},
+		denied: map[string]bool{}, sslMode: map[string]string{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
@@ -189,6 +217,19 @@ func (f *Fake) AddRecord(zoneName string, r Record) Record {
 	panic("fakecf: no zone " + zoneName)
 }
 
+// Patch changes a record in place (a user turning the cloud grey in the
+// dashboard, a content changed by hand). It reports whether the record exists.
+func (f *Fake) Patch(id string, change func(*Record)) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.records[id]
+	if r == nil {
+		return false
+	}
+	change(r)
+	return true
+}
+
 // AddTunnel adds a tunnel (another server's leftover, for example).
 func (f *Fake) AddTunnel(account, name string) Tunnel {
 	f.mu.Lock()
@@ -220,6 +261,71 @@ func (f *Fake) Records(zoneName string) []Record {
 		return out[i].Type < out[j].Type
 	})
 	return out
+}
+
+// SetSSLMode sets a zone's SSL/TLS mode: off, flexible, full or strict.
+func (f *Fake) SetSSLMode(zoneName, mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, z := range f.zones {
+		if z.Name == zoneName {
+			f.sslMode[z.ID] = mode
+			return
+		}
+	}
+	panic("fakecf: no zone " + zoneName)
+}
+
+// Hang makes every call block until the client's context is done.
+func (f *Fake) Hang(on bool) { f.hang.Store(on) }
+
+// EchoToken makes every call answer 500 with a message that repeats the
+// accepted token, as a careless real API could.
+func (f *Fake) EchoToken(on bool) { f.echoFail.Store(on) }
+
+// SetFail9109 turns the 9109 fault of the zone settings on or off.
+func (f *Fake) SetFail9109(on bool) {
+	f.mu.Lock()
+	f.Fail9109 = on
+	f.mu.Unlock()
+}
+
+// Issued returns the certificates signed so far.
+func (f *Fake) Issued() []Issued {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Issued(nil), f.issued...)
+}
+
+// CAPEM is the throw-away CA's certificate that signs what POST /certificates
+// returns.
+func (f *Fake) CAPEM() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.makeCA()
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.ca.Raw}))
+}
+
+// makeCA is called with the mutex held.
+func (f *Fake) makeCA() {
+	if f.ca != nil {
+		return
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "fakecf throw-away origin CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	f.ca, _ = x509.ParseCertificate(der)
+	f.caKey = key
 }
 
 // Tunnels returns the tunnels that are not deleted, sorted by name.
@@ -321,6 +427,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		body = string(b)
 	}
+	if f.hang.Load() {
+		<-r.Context().Done()
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, Call{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: body})
@@ -332,6 +442,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.throttle429--
 		w.Header().Set("Retry-After", "0")
 		reply(w, 429, nil, nil, apiErr{971, "Too many requests"})
+		return
+	}
+	if f.echoFail.Load() {
+		reply(w, 500, nil, nil, apiErr{1000, "rejected the credential " + f.Token})
 		return
 	}
 	if r.Header.Get("Authorization") != "Bearer "+f.Token {
@@ -348,8 +462,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.listZones(w, q)
 	case len(parts) >= 3 && parts[0] == "zones" && parts[2] == "dns_records":
 		f.dns(w, r, parts, q, body)
-	case len(parts) >= 3 && parts[0] == "zones" && parts[2] == "settings" && f.Fail9109:
-		reply(w, 403, nil, nil, apiErr{9109, "Invalid access token"})
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "settings" && parts[3] == "ssl" && r.Method == "GET":
+		f.zoneSSL(w, parts[1])
+	case path == "/certificates" && r.Method == "POST":
+		f.signCertificate(w, body)
 	case len(parts) >= 3 && parts[0] == "accounts" && parts[2] == "cfd_tunnel":
 		f.tunnel(w, r, parts, q, body)
 	default:
@@ -435,7 +551,17 @@ func (f *Fake) dns(w http.ResponseWriter, r *http.Request, parts []string, q url
 			return
 		}
 		for _, rec := range f.records {
-			if rec.ZoneID == z.ID && strings.EqualFold(rec.Name, in.Name) && (rec.Type == "CNAME" || in.Type == "CNAME" || rec.Type == in.Type) {
+			if rec.ZoneID != z.ID || !strings.EqualFold(rec.Name, in.Name) {
+				continue
+			}
+			if rec.Type == in.Type && rec.Content == in.Content {
+				reply(w, 400, nil, nil, apiErr{81058, "An identical record already exists."})
+				return
+			}
+			// Like the real API: a CNAME excludes A, AAAA and CNAME of the name;
+			// A records of different content, and TXT records, may sit together.
+			addr := func(t string) bool { return t == "A" || t == "AAAA" || t == "CNAME" }
+			if addr(rec.Type) && addr(in.Type) && (rec.Type == "CNAME" || in.Type == "CNAME") {
 				reply(w, 400, nil, nil, apiErr{81053, "An A, AAAA, or CNAME record with that host already exists."})
 				return
 			}
@@ -592,4 +718,71 @@ func (f *Fake) tunnel(w http.ResponseWriter, r *http.Request, parts []string, q 
 	default:
 		reply(w, 404, nil, nil, apiErr{7003, "No route for that URI"})
 	}
+}
+
+func (f *Fake) zoneSSL(w http.ResponseWriter, zoneID string) {
+	if f.zoneByID(zoneID) == nil {
+		reply(w, 404, nil, nil, apiErr{7003, "zone not found"})
+		return
+	}
+	if f.Fail9109 {
+		reply(w, 403, nil, nil, apiErr{9109, "Invalid access token"})
+		return
+	}
+	if f.denied[PermSettings] {
+		reply(w, 403, nil, nil, apiErr{10000, "Authentication error"})
+		return
+	}
+	mode := f.sslMode[zoneID]
+	if mode == "" {
+		mode = "strict"
+	}
+	reply(w, 200, map[string]any{"id": "ssl", "value": mode, "editable": true}, nil)
+}
+
+// signCertificate is the Origin CA: a certificate for the request's key and
+// the asked host names, signed with the throw-away CA.
+func (f *Fake) signCertificate(w http.ResponseWriter, body string) {
+	if f.denied[PermSSL] {
+		reply(w, 403, nil, nil, apiErr{10000, "Authentication error"})
+		return
+	}
+	var in struct {
+		Hostnames []string `json:"hostnames"`
+		Validity  int      `json:"requested_validity"`
+		Type      string   `json:"request_type"`
+		CSR       string   `json:"csr"`
+	}
+	if json.Unmarshal([]byte(body), &in) != nil || len(in.Hostnames) == 0 || in.Type != "origin-ecc" || in.Validity <= 0 {
+		reply(w, 400, nil, nil, apiErr{1001, "Invalid request"})
+		return
+	}
+	blk, _ := pem.Decode([]byte(in.CSR))
+	if blk == nil {
+		reply(w, 400, nil, nil, apiErr{1004, "Unable to parse the certificate request"})
+		return
+	}
+	csr, err := x509.ParseCertificateRequest(blk.Bytes)
+	if err != nil || csr.CheckSignature() != nil {
+		reply(w, 400, nil, nil, apiErr{1004, "Unable to parse the certificate request"})
+		return
+	}
+	f.makeCA()
+	now := time.Now()
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: in.Hostnames[0]},
+		DNSNames: in.Hostnames, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(0, 0, in.Validity),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, f.ca, csr.PublicKey, f.caKey)
+	if err != nil {
+		reply(w, 500, nil, nil, apiErr{1000, "signing failed"})
+		return
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	f.issued = append(f.issued, Issued{Hostnames: in.Hostnames, Validity: in.Validity, Request: in.CSR, CertPEM: certPEM})
+	reply(w, 200, map[string]any{
+		"id": f.id("cert"), "certificate": certPEM, "hostnames": in.Hostnames, "request_type": in.Type,
+		"requested_validity": in.Validity, "expires_on": tpl.NotAfter.UTC().Format("2006-01-02 15:04:05 +0000 UTC"),
+	}, nil)
 }

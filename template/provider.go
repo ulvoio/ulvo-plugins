@@ -122,7 +122,7 @@ func (p *provider) removeTXT(ctx context.Context, fqdn, value string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.recs = p.filter(func(r record) bool {
-		return !(r.typ == "TXT" && key(r.name) == key(fqdn) && r.value == value)
+		return !(r.owned && r.typ == "TXT" && key(r.name) == key(fqdn) && r.value == value)
 	})
 	return nil
 }
@@ -135,83 +135,6 @@ func (p *provider) filter(keep func(record) bool) []record {
 		}
 	}
 	return out
-}
-
-type nameType struct{ name, typ string }
-
-// converge makes the provider hold exactly the wanted records of the types it
-// manages (everything except TXT, which belongs to ACME validation), touching
-// only owned records.
-func (p *provider) converge(ctx context.Context, want []sdk.Record) ([]sdk.RecordResult, error) {
-	if err := p.enter(ctx); err != nil {
-		return nil, err
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	wanted := map[nameType]map[string]bool{}
-	for _, w := range want {
-		if w.Type == "TXT" {
-			continue // never touched by converge (section 7.2)
-		}
-		if _, ok := p.zoneFor(w.Name); !ok {
-			continue
-		}
-		k := nameType{key(w.Name), w.Type}
-		if wanted[k] == nil {
-			wanted[k] = map[string]bool{}
-		}
-		wanted[k][w.Value] = true
-	}
-
-	conflict := map[nameType]bool{}
-	for k := range wanted {
-		for _, r := range p.recs {
-			if !r.owned && key(r.name) == k.name && r.typ == k.typ {
-				conflict[k] = true
-			}
-		}
-	}
-	// Delete owned records that are not wanted; never touch the others.
-	p.recs = p.filter(func(r record) bool {
-		if !r.owned || r.typ == "TXT" {
-			return true
-		}
-		k := nameType{key(r.name), r.typ}
-		return conflict[k] || wanted[k][r.value]
-	})
-	// Create what is missing, marked as owned.
-	for k, vals := range wanted {
-		if conflict[k] {
-			continue
-		}
-		for v := range vals {
-			if !p.has(k, v) {
-				p.recs = append(p.recs, record{name: k.name + ".", typ: k.typ, value: v, owned: true})
-			}
-		}
-	}
-
-	res := make([]sdk.RecordResult, 0, len(want))
-	for _, w := range want {
-		r := sdk.RecordResult{Name: w.Name, Type: w.Type, State: sdk.RecordOK}
-		if _, ok := p.zoneFor(w.Name); !ok {
-			r.State = sdk.RecordNotApplicable
-		} else if conflict[nameType{key(w.Name), w.Type}] {
-			r.State, r.Message = sdk.RecordConflict, "record exists and is not managed by Podos"
-		}
-		res = append(res, r)
-	}
-	return res, nil
-}
-
-func (p *provider) has(k nameType, value string) bool {
-	for _, r := range p.recs {
-		if key(r.name) == k.name && r.typ == k.typ && r.value == value {
-			return true
-		}
-	}
-	return false
 }
 
 // snapshot, seed and setHang are for tests only.

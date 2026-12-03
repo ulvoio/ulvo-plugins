@@ -1,10 +1,10 @@
 kind = "provider"
 name = "cloudflare"
 version = "0.1.0"
-description = "Cloudflare Tunnel: brings visitors to the proxy's edge listener, with a proxied CNAME and a route per host"
+description = "Cloudflare: a tunnel to the proxy's edge listener, or proxied A records with Origin CA and DNS-01 certificates"
 protocols = ["0.4"]
-extension_points = ["edge"]
-capabilities = ["edge"]
+extension_points = ["edge", "dns", "certificates"]
+capabilities = ["edge", "dns", "certificates"]
 egress = ["api.cloudflare.com", "region1.v2.argotunnel.com", "region2.v2.argotunnel.com"]
 
 [resources]
@@ -15,7 +15,7 @@ cpus = 0.25
 name = "api_token"
 type = "secret"
 label = "API token"
-description = "Token with Account: Cloudflare Tunnel: Edit, Zone: DNS: Edit and Zone: Zone: Read."
+description = "Token with the permissions Zone, Zone, Read; Zone, DNS, Edit; SSL and Certificates, Edit; Zone Settings, Read and, for a tunnel, Account, Cloudflare Tunnel, Edit."
 required = true
 
 [[config]]
@@ -37,8 +37,8 @@ description = "Verify the token, list the zones and make the tunnel."
 
 [[action]]
 name = "status"
-description = "Show the token, the zones, the tunnel, its connections and the last error."
+description = "Show the token, the zones and their SSL/TLS mode, the hosts, the tunnel, missing permissions and the last error."
 
 [[action]]
 name = "disconnect"
-description = "Remove the records, routes and tunnel that Podos made at Cloudflare."
+description = "Remove the A and TXT records, routes and tunnel that Podos made at Cloudflare."

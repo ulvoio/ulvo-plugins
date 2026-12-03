@@ -12,22 +12,23 @@ import (
 // Every method must be safe to repeat with the same operation id, must stop
 // when ctx is done, and must not put secrets into error messages.
 type DNSProvider interface {
-	// Present creates the TXT record before it returns. It adds the value
-	// next to other values of the same name and never replaces them. A name
-	// in no zone of the account returns an *Error with CodeNotApplicable.
+	// Present creates the TXT record before it returns, and returns when the
+	// value is visible to the plugin's resolver. It adds the value next to
+	// other values of the same name and never replaces them. A name in no
+	// zone of the account returns an *Error with CodeNotApplicable. The SDK
+	// has checked the shape of c; the plugin still writes only names that
+	// start with _acme-challenge. and values it made itself.
 	Present(ctx context.Context, c DNSChallenge) error
 	// Cleanup removes exactly this value. A value that is already gone is
 	// success.
 	Cleanup(ctx context.Context, c DNSChallenge) error
-	// Converge makes the provider hold the complete set of records, changing
-	// or deleting only records Podos marked as its own.
-	Converge(ctx context.Context, r ConvergeRequest) (ConvergeResponse, error)
 }
 
 // CertificateProvider implements the certificates extension point (7.3).
 type CertificateProvider interface {
 	// Sign signs the request and returns the chain. CodeNotApplicable means
-	// this provider does not issue for these domains.
+	// this provider does not issue for this host. The SDK has checked that
+	// the request holds one certificate request for exactly r.Host.
 	Sign(ctx context.Context, r SignRequest) (SignResponse, error)
 }
 
