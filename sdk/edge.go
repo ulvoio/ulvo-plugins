@@ -53,7 +53,39 @@ type EdgeRequest struct {
 	ServerID string     `json:"server_id"`
 	Hosts    []EdgeHost `json:"hosts"`             // the full desired state of THIS connection; may hold "*.name"
 	Address  string     `json:"address,omitempty"` // the connection's public address; empty with the tunnel on
+	// Console is set only for the default connection with the console on
+	// (round 14d); its host is NOT in Hosts.
+	Console *ConsoleWant `json:"console,omitempty"`
 }
+
+// ConsoleWant is what the converge must prove before it routes the own domain.
+type ConsoleWant struct {
+	Host string `json:"host"`
+	Team string `json:"team"` // <name>.cloudflareaccess.com
+	Aud  string `json:"aud"`
+}
+
+// AccessKey is one public RSA key of Access, as in a JWK.
+type AccessKey struct {
+	Kid string `json:"kid"`
+	N   string `json:"n"` // base64url
+	E   string `json:"e"`
+}
+
+// ConsoleAnswer is the plugin's proof of the console.
+type ConsoleAnswer struct {
+	Kind   string      `json:"kind"` // edge, pending, refused
+	Detail string      `json:"detail,omitempty"`
+	Error  string      `json:"error,omitempty"`
+	Keys   []AccessKey `json:"keys,omitempty"` // at most MaxAccessKeys
+}
+
+// Limits of round 14d; the core's providerwire has the same.
+const (
+	MaxAccessKeys  = 8
+	MaxReveal      = 4
+	MaxRevealBytes = 256
+)
 
 // EdgeHost is one name the provider is asked to bring to the edge.
 type EdgeHost struct {
@@ -72,6 +104,8 @@ type EdgeResponse struct {
 	// Sources are the provider's own address ranges (PROTOCOL.md 13.15): at
 	// most MaxSources entries of at most 64 bytes. The core checks them.
 	Sources []string `json:"sources,omitempty"`
+	// Console answers EdgeRequest.Console; nil when none was asked.
+	Console *ConsoleAnswer `json:"console,omitempty"`
 }
 
 // EdgeAnswer is the state of one host.
@@ -99,6 +133,9 @@ type ActionLine struct {
 	Error string            `json:"error,omitempty"`
 	Code  Code              `json:"code,omitempty"`
 	Set   map[string]string `json:"set,omitempty"` // with Done only
+	// Reveal is a secret the action shows once (round 14d), with Done only;
+	// see RevealResult.
+	Reveal map[string]string `json:"reveal,omitempty"`
 }
 
 // EdgeProvider implements the edge extension point (section 18). The plugin
@@ -135,6 +172,35 @@ func SetResult(out LineWriter, set map[string]string) error {
 	lw.set = make(map[string]string, len(set))
 	for k, v := range set {
 		lw.set[k] = v
+	}
+	return nil
+}
+
+// RevealResult stores the map that the action's last line carries as "reveal":
+// a secret the action shows once (a new service token). The core hands it to
+// the caller of that one request and keeps it nowhere. It is the twin of
+// SetResult: the last call wins, and it fails when out is not the SDK's writer
+// or the map has more than MaxReveal entries, or a key or value of more than
+// MaxRevealBytes bytes. Unlike a "set" value, a revealed value is not
+// redacted: it is the secret on purpose.
+func RevealResult(out LineWriter, reveal map[string]string) error {
+	lw, ok := out.(*lineWriter)
+	if !ok {
+		return Errorf(CodeInvalid, "RevealResult needs the LineWriter the SDK passed to the action")
+	}
+	if len(reveal) > MaxReveal {
+		return Errorf(CodeInvalid, "reveal has more than %d entries", MaxReveal)
+	}
+	for k, v := range reveal {
+		if k == "" || len(k) > MaxRevealBytes || len(v) > MaxRevealBytes {
+			return Errorf(CodeInvalid, "reveal key or value too long")
+		}
+	}
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	lw.reveal = make(map[string]string, len(reveal))
+	for k, v := range reveal {
+		lw.reveal[k] = v
 	}
 	return nil
 }

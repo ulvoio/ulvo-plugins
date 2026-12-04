@@ -158,6 +158,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 		childEnv:   []string{"CF_STUB=1", "CF_STUB_REPORT=" + e.report},
 		backoffMin: 20 * time.Millisecond, backoffMax: 100 * time.Millisecond,
 		restTTL: time.Minute, retryWait: time.Millisecond,
+		certsURL:  func(string) string { return e.fake.CertsURL() },
 		sleep:     func(ctx context.Context, d time.Duration) error { return ctx.Err() },
 		lookupTXT: func(_ context.Context, name string) ([]string, error) { return e.visibleTXT(name), nil },
 		dnsSleep: func(ctx context.Context, d time.Duration) error {
@@ -184,7 +185,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 			ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
 			Capabilities:    []string{sdk.CapEdge, sdk.CapDNS, sdk.CapCertificates},
 			Config:          []sdktest.ConfigField{{Name: "secrets", Type: "secret"}},
-			Actions:         []string{"connect", "status", "disconnect"},
+			Actions:         []string{"connect", "status", "disconnect", "console"},
 		},
 		Config: map[string]any{
 			"settings": settings, "secrets": secrets, "server_id": testServerID,

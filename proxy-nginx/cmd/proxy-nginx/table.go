@@ -330,6 +330,9 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if err := adapter.CheckConsole(t); err != nil {
+		return nil, nil, nil, err
+	}
 	recs, err := authRecords(t.Auth)
 	if err != nil {
 		return nil, nil, nil, err

@@ -155,6 +155,11 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 		p.sup.stop()
 		p.sup = nil
 	}
+	// The console goes first (14d): its route and record, then Access.
+	var cstays []string
+	if p.tunnelOn && p.api != nil && p.accountID != "" {
+		cstays = p.removeConsole(ctx, out, "", false)
+	}
 	var terr error
 	if p.tunnelOn {
 		terr = p.disconnectTunnel(ctx, out)
@@ -165,6 +170,7 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 	if terr == nil || p.api != nil { // without a token the tunnel's part said it all
 		stays = p.removeOwnRecords(ctx, out)
 	}
+	stays = append(cstays, stays...)
 	switch {
 	case len(stays) == 0:
 		return terr

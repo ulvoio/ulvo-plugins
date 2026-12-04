@@ -55,6 +55,7 @@ var ours = map[string]bool{
 	"host": true, "x-forwarded-for": true, "x-forwarded-proto": true, "x-forwarded-host": true,
 	"x-request-id": true, "upgrade": true, "connection": true,
 	"podos-route": true, "podos-client": true, "podos-scheme": true, "podos-request-id": true,
+	"podos-via": true, "podos-access": true,
 }
 
 // listenSpec is one handed-over socket as nginx must name it in `listen`.
@@ -165,6 +166,8 @@ func (c confParams) proxyCommon() string {
     proxy_set_header Podos-Client $pd_client;
     proxy_set_header Podos-Scheme $pd_scheme;
     proxy_set_header Podos-Request-Id $pd_rid;
+    proxy_set_header Podos-Via $pdv_via;
+    proxy_set_header Podos-Access $pdv_access;
 `)
 	// The closed list of request headers a rule may change: one line each, in
 	// every location, whatever the rules are (a rule only supplies values).
@@ -320,6 +323,11 @@ func (c confParams) text() string {
 	// (13.14 rule 3); where it is empty the client is the peer. $edge is 1 in
 	// the edge server alone: there the request is HTTPS whatever the socket is.
 	w("  js_var $vip;\n")
+	// $pdv_via and $pdv_access (round 14d): set by route.js for the one request
+	// of the console route (13.16), empty everywhere else. nginx sends no header
+	// whose value is empty, so Podos-Via and Podos-Access are never sent to the
+	// daemon on another listener or route.
+	w("  js_var $pdv_via;\n  js_var $pdv_access;\n")
 	w("  map \"$server_addr:$server_port\" $edge { default 0;%s }\n", c.edgeKey())
 	w(`  map $remote_addr $peer { ~^::ffff:(?<v4>[0-9.]+)$ $v4; default $remote_addr; }
   map $vip $client { "" $peer; default $vip; }
@@ -327,7 +335,7 @@ func (c confParams) text() string {
   map $http_upgrade $bad_upgrade { default 1; "" 0; ~*^websocket$ 0; }
   map $http_upgrade $conn_up { default ""; ~*^websocket$ upgrade; }
   map $dkey $pd_client { "" ""; default $client; }
-  map $dkey $pd_scheme { "" ""; default $scheme; }
+  map $dkey $pd_scheme { "" ""; default $fproto; }
   map $dkey $pd_rid { "" ""; default $request_id; }
   map "$upstream_connect_time:$upstream_status" $stop { volatile; default 0; "~^[^:]*[0-9][^:]*:.*504$" 504; "~^[^:]*[0-9][^:]*:" 502; }
   map "$shm:$upstream_http_x_frame_options:$nd1" $o_xfo { default ""; "~^d::$" SAMEORIGIN; "~^s::$" DENY; }

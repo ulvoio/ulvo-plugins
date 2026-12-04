@@ -66,7 +66,7 @@ func newRigFeatures(t *testing.T, headerBytes int, tweak func(features []string)
 	work := t.TempDir()
 	logs := &lockedBuf{}
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+core.Dir(), "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
+	cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+core.Dir(), "PODOS_PLUGIN_SAME_PIDNS=1", "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

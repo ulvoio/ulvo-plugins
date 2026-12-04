@@ -44,7 +44,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 		Manifest: sdktest.Manifest{Name: "proxy-haproxy", Version: "0.1.0", Protocols: []string{"0.4"},
 			ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"},
 			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock"}},
+				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console"}},
 		Control: func(dir string) sdktest.ProxyTestControl {
 			if os.Getenv("PODOS_PROXY_EXE") != "" && !exeHasHooks(exe) {
 				return nil // the image's adapter is a product build: no fault hooks
@@ -57,7 +57,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(exe)
-			cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+dir, "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
+			cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+dir, "PODOS_PLUGIN_SAME_PIDNS=1", "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
 			cmd.Stderr = stderrFor(dir)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)

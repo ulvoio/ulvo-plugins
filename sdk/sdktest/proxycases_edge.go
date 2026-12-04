@@ -95,7 +95,10 @@ func edgeSetup(t *testing.T, f *pfx, tweak func(tb *sdk.ProxyTable)) *edgeFx {
 		rt("r-nocert", edgeNoCert, "/", e.app),
 		rt("r-plain", edgePlain, "/", e.app),
 		rt("r-wild", edgeWildApp, "/", e.app),
-		daemonRt("r-daemon", edgeHost, "/_d/", sdk.DaemonServer),
+		daemonRt("r-daemon", edgeHost, "/_d/", sdk.DaemonRegistry),
+		// The "server" route is the console route: served on the edge listener
+		// only when the target declares the feature "console", else 421.
+		daemonRt("r-server", edgeHost, "/_s/", sdk.DaemonServer),
 		acme, plainOnly,
 	}
 	tb := f.table([]sdk.ProxyHost{h1, h2, h3, f.tlsHost(edgePlain, false, false)}, routes...)
@@ -235,8 +238,23 @@ func caseEdge421Routes(t *testing.T, f *pfx) {
 	for _, path := range []string{"/_d/", "/_d/x", "/.well-known/acme-challenge/token", "/plain/", "/plain/x"} {
 		e.refused("route at "+path, edgePeer1, edgeGet(edgeHost, path, visitorLine), 421, e.app)
 	}
-	if n := len(f.daemon.seen()); n != 0 {
-		t.Errorf("the daemon backend got %d requests through the edge listener", n)
+	hs := f.core.Hellos()
+	if len(hs) != 1 {
+		t.Fatalf("want one hello, got %d", len(hs))
+	}
+	if contains(hs[0].Features, sdk.FeatureConsole) {
+		// A target with the feature serves the "server" route here, marked.
+		if st := e.get(edgePeer1, edgeHost, "/_s/", visitorLine); st != 200 || f.daemon.count() != 1 {
+			t.Errorf("server route with the feature %q: status %d, the daemon got %d requests", sdk.FeatureConsole, st, f.daemon.count())
+		} else if via := f.daemon.last().Header.Get(consoleViaHdr); via != sdk.ViaEdge {
+			t.Errorf("server route with the feature %q: Podos-Via %q, want %q", sdk.FeatureConsole, via, sdk.ViaEdge)
+		}
+	} else {
+		e.refused("server route without the feature "+sdk.FeatureConsole, edgePeer1, edgeGet(edgeHost, "/_s/", visitorLine), 421, e.app)
+		e.refused("server route without the feature "+sdk.FeatureConsole+", below its path", edgePeer1, edgeGet(edgeHost, "/_s/x", visitorLine), 421, e.app)
+		if n := len(f.daemon.seen()); n != 0 {
+			t.Errorf("the daemon backend got %d requests through the edge listener", n)
+		}
 	}
 	if st := e.get(edgePeer1, edgeHost, "/", visitorLine); st != 200 {
 		t.Errorf("/: want 200, got %d", st)

@@ -33,6 +33,7 @@ func RunProxyConformance(t *testing.T, tg ProxyTarget) {
 	t.Run("fixhap", func(t *testing.T) { runProxyCases(t, tg, proxyFixHapCases) })
 	t.Run("edge", func(t *testing.T) { RunProxyEdge(t, tg) })
 	t.Run("lock", func(t *testing.T) { RunProxyLock(t, tg) })
+	t.Run("console", func(t *testing.T) { RunProxyConsole(t, tg) })
 }
 
 // ProxyConformanceCases lists the names of the cases of RunProxyConformance.

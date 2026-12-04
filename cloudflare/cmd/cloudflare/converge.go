@@ -117,8 +117,13 @@ func (p *plugin) ConvergeEdge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeR
 	if p.tunnelOn {
 		r, kept = withoutKeep(r)
 	}
+	// The console's proof comes first: the own domain is routed only when
+	// the Access application in front of it has been seen.
+	run := p.prepareConsole(ctx, &r)
 	res, err := p.converge(ctx, r)
+	p.preserve = nil
 	if err == nil {
+		p.finishConsole(run, &res)
 		for _, h := range kept {
 			res.Hosts = append(res.Hosts, sdk.EdgeAnswer{Host: lower(strings.TrimSpace(h.Host)), Kind: sdk.EdgeKindOutside,
 				Detail: "this domain's tls is not auto: the tunnel carries only auto domains"})
@@ -376,7 +381,7 @@ func (p *plugin) syncZones(ctx context.Context, zones []zone, hosts []hostClass)
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			if _, keep := want[n]; keep || denied[z.ID] {
+			if _, keep := want[n]; keep || denied[z.ID] || p.preserve[n] {
 				continue
 			}
 			if _, ok := asked[n]; ok {
@@ -486,6 +491,12 @@ func (p *plugin) splitRules(cfg map[string]any) (foreign map[string]map[string]a
 	return foreign, ours
 }
 
+// splitHas reports whether the configuration has a route of ours for host.
+func (p *plugin) splitHas(cfg map[string]any, host string) bool {
+	_, ours := p.splitRules(cfg)
+	return ours[host]
+}
+
 func ingressRules(cfg map[string]any) []map[string]any {
 	var out []map[string]any
 	if l, ok := cfg["ingress"].([]any); ok {
@@ -518,7 +529,16 @@ func (p *plugin) buildIngress(cfg map[string]any, want map[string]*hostClass) ([
 		hosts = append(hosts, h)
 	}
 	sort.Strings(hosts)
-	for _, h := range hosts {
+	// A route of ours that must stay as it is (the console host while
+	// Cloudflare does not answer) keeps its place among ours, sorted.
+	all := hosts
+	for h := range p.preserve {
+		if _, asked := want[h]; !asked && p.splitHas(cfg, h) {
+			all = append(append([]string(nil), all...), h)
+		}
+	}
+	sort.Strings(all)
+	for _, h := range all {
 		out = append(out, map[string]any{"hostname": h, "service": p.routeService()})
 	}
 	out = append(out, map[string]any{"service": catchAllTarget})

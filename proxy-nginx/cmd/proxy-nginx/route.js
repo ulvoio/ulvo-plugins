@@ -826,6 +826,21 @@ function visitorAddr(r, name) {
   return ip.length === 4 ? ip.join('.') : val.toLowerCase();
 }
 
+// accessToken: the value of the one Cf-Access-Jwt-Assertion line (Access's proof,
+// handed to the daemon as Podos-Access, 13.16), '' when there is none or the line
+// is no token (not the characters of a JWT, or over 8192 bytes: the daemon would
+// refuse it, the proxy does not pass it on), and null (a 400) for two lines.
+function accessToken(r) {
+  var raw = r.rawHeadersIn, val = null;
+  for (var i = 0; i < raw.length; i++) {
+    if (raw[i][0].toLowerCase() === 'cf-access-jwt-assertion') {
+      if (val !== null) { return null; }
+      val = raw[i][1];
+    }
+  }
+  return val !== null && val.length <= 8192 && /^[A-Za-z0-9._-]+$/.test(val) ? val : '';
+}
+
 // peerInside: the socket's peer (an IPv4-mapped address unmapped by parseAddr)
 // is in the list of the origin lock (13.15, key " sources", set with the
 // table: a changed list is a push, never a reload). No list: nobody is inside.
@@ -933,12 +948,22 @@ function run(r, v) {
   // Rules 2 and 3: only a route of the host with backends (the daemon's, a plain
   // only one and one of every host are 421), then the visitor's address, which is
   // the client from here on (the address rules, the rate, the log, X-Forwarded-For).
+  // Round 14d (13.16, feature console): the one daemon route served here is the
+  // route of key "server" of an exact edge host (rule 1 has checked the peer and
+  // the host); every other daemon route, a plain_only one, a route of no host and
+  // a wildcard stay 421. The token is read now, before anything strips it.
+  var console_ = false, access = '';
   if (edge && f) {
-    if (f.rt.d || f.rt.po || f.k.charAt(0) === ' ') { return '421'; }
+    console_ = f.rt.d === 'server' && !f.rt.po && f.k.charAt(0) !== ' ' && f.k.charAt(0) !== '*';
+    if ((f.rt.d && !console_) || f.rt.po || f.k.charAt(0) === ' ') { return '421'; }
     var hn = ngx.shared.hosts.get(' edge_header');
     cli = hn ? visitorAddr(r, hn) : null;
     if (cli === null) { return '400'; }
     v.vip = cli;
+    if (console_) {
+      access = accessToken(r);
+      if (access === null) { return '400'; }
+    }
   }
   // A guarded host also refuses a path deeper than any route can be (a route's
   // path has at most MAX_SEGMENTS segments): nothing legitimate asks for one,
@@ -1005,6 +1030,10 @@ function run(r, v) {
   for (var j = 0; j < n && j < att; j++) { out.push(list[(start + j) % n]); }
   v.bks = out.join(',');
   v.dkey = rt.d || '';
+  if (console_) {
+    v.pdv_via = 'edge';
+    v.pdv_access = access;   // '' (no token, or one that is no token): the header is not sent
+  }
   // the origin and the limit of the requests in flight: inc takes the slot
   if (rt.mx) { v.mxi = rt.mx.i; v.mxn = String(rt.mx.n); }
   // request headers: one fixed proxy_set_header line per name of the closed list

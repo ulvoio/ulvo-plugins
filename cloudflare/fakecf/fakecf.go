@@ -104,7 +104,11 @@ type Fake struct {
 	// ips is what GET /ips answers; ipsFail makes it answer 500.
 	ipsV4, ipsV6 []string
 	ipsFail      bool
-	ipsAuth      bool // a call of /ips carried an Authorization header
+	ipsAuth      bool        // a call of /ips carried an Authorization header
+	acc          accessState // Access (access.go)
+	// accessStatus and configPutFail are the faults of access.go.
+	accessStatus  int
+	configPutFail bool
 	// Redirect makes every call answer 302 to this address.
 	Redirect string
 	// ServerAddr is the address Server listens on (127.0.0.1:port).
@@ -474,6 +478,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 500, nil, nil, apiErr{1000, "rejected the credential " + f.Token})
 		return
 	}
+	if r.URL.Path == "/cdn-cgi/access/certs" && r.Method == "GET" {
+		f.certs(w, r)
+		return
+	}
 	if r.URL.Path == "/client/v4/ips" && r.Method == "GET" {
 		// Public, like the real one: no Bearer check.
 		if r.Header.Get("Authorization") != "" {
@@ -504,6 +512,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.zoneSSL(w, parts[1])
 	case path == "/certificates" && r.Method == "POST":
 		f.signCertificate(w, body)
+	case len(parts) >= 3 && parts[0] == "accounts" && parts[2] == "access":
+		f.access(w, r, parts, body)
 	case len(parts) >= 3 && parts[0] == "accounts" && parts[2] == "cfd_tunnel":
 		f.tunnel(w, r, parts, q, body)
 	default:
@@ -604,6 +614,7 @@ func (f *Fake) dns(w http.ResponseWriter, r *http.Request, parts []string, q url
 				return
 			}
 		}
+		f.guardRoute(in.Name, "DNS record")
 		in.ID, in.ZoneID = f.id("rec"), z.ID
 		if in.TTL == 0 {
 			in.TTL = 1
@@ -733,6 +744,8 @@ func (f *Fake) tunnel(w http.ResponseWriter, r *http.Request, parts []string, q 
 		reply(w, 200, []any{}, nil)
 	case sub == "configurations" && r.Method == "GET":
 		reply(w, 200, map[string]any{"tunnel_id": t.ID, "version": t.Version, "config": t.Config, "source": "cloudflare"}, nil)
+	case sub == "configurations" && r.Method == "PUT" && f.configPutFail:
+		reply(w, 500, nil, nil, apiErr{1000, "the configuration could not be written"})
 	case sub == "configurations" && r.Method == "PUT":
 		var in struct {
 			Config map[string]any `json:"config"`
@@ -749,6 +762,11 @@ func (f *Fake) tunnel(w http.ResponseWriter, r *http.Request, parts []string, q 
 		if last, _ := l[len(l)-1].(map[string]any); last == nil || last["hostname"] != nil {
 			reply(w, 400, nil, nil, apiErr{1015, "The last ingress rule must be a catch-all"})
 			return
+		}
+		for _, x := range l {
+			if m, _ := x.(map[string]any); m != nil && m["hostname"] != nil {
+				f.guardRoute(fmt.Sprint(m["hostname"]), "route")
+			}
 		}
 		t.Config = in.Config
 		t.Version++

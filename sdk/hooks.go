@@ -422,7 +422,7 @@ func (s *server) serveAction(w *h1.ResponseWriter, r *h1.Request, name string) {
 	w.Stream(200)
 	lw := &lineWriter{ctx: ctx, w: w, red: s.red}
 	_, err := safely(func() (any, error) { return nil, fn(ctx, req.Args, lw) })
-	final := ActionLine{Done: true, Set: lw.takeSet(s.red)}
+	final := ActionLine{Done: true, Set: lw.takeSet(s.red), Reveal: lw.takeReveal()}
 	if err != nil {
 		e := s.toError(err)
 		Logger(ctx).Warn("action failed", "action", name, "code", string(e.Code), "message", e.Message)
@@ -446,6 +446,20 @@ func (l *lineWriter) takeSet(red *redactor) map[string]string {
 	return out
 }
 
+// takeReveal returns the map of RevealResult, as text; nil when there is none.
+func (l *lineWriter) takeReveal() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.reveal) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(l.reveal))
+	for k, v := range l.reveal {
+		out[k] = strings.ToValidUTF8(v, "?")
+	}
+	return out
+}
+
 // lineWriter streams the lines of an action. After finish it refuses
 // every write, so a goroutine the action left behind cannot touch the
 // ResponseWriter once the handler has returned.
@@ -457,6 +471,7 @@ type lineWriter struct {
 	err    error
 	closed bool
 	set    map[string]string // SetResult
+	reveal map[string]string // RevealResult
 }
 
 var errActionDone = errors.New("sdk: the action has ended")

@@ -28,7 +28,7 @@ func TestConformance(t *testing.T) {
 			ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
 			Capabilities:    []string{sdk.CapEdge, sdk.CapDNS, sdk.CapCertificates},
 			Config:          []sdktest.ConfigField{{Name: "api_token", Type: "secret"}, {Name: "secrets", Type: "secret"}},
-			Actions:         []string{"connect", "status", "disconnect"},
+			Actions:         []string{"connect", "status", "disconnect", "console"},
 		},
 		Config: map[string]any{
 			"api_token": apiToken,

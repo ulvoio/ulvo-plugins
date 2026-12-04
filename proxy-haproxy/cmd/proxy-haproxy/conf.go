@@ -401,6 +401,7 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 		// visitor header, the names of strip_headers, and the client.
 		edgeRouteRules(r, ret)
 		visitorRules(r, ret, m.EdgeHeader)
+		consoleRules(r, ret, l)
 		strip()
 		r(`http-request set-var(txn.client) src,regsub(^::ffff:,)`)
 	} else if m.EdgeHeader != "" {
@@ -483,6 +484,7 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	r(`http-request set-header Podos-Client %[var(txn.client)] if { var(txn.dk) -m found }`)
 	r(fmt.Sprintf(`http-request set-header Podos-Scheme %s if { var(txn.dk) -m found }`, scheme))
 	r(`http-request set-header Podos-Request-Id %[var(txn.rid)] if { var(txn.dk) -m found }`)
+	consoleHeaders(r, edge)
 	r(`http-request set-header X-Forwarded-For %[var(txn.client)]`)
 	r(fmt.Sprintf(`http-request set-header X-Forwarded-Proto %s`, scheme))
 	r(`http-request set-header X-Forwarded-Host %[var(txn.host)]`)
@@ -622,7 +624,10 @@ func (m *model) maps() map[string]string {
 		// 421 there, and the longest path still wins as on 443.
 		if hr := m.Hosts[rt.Host]; rt.Host != "" && hr.EdgePeer != "" {
 			val := id
-			if rt.Daemon != "" || rt.PlainOnly {
+			// Round 14d (feature console, 13.16): the daemon route of key
+			// "server" of an exact edge host is the one daemon route served here.
+			// (the host is exact: an edge host is never a wildcard, see table.go)
+			if (rt.Daemon != "" && rt.Daemon != sdk.DaemonServer) || rt.PlainOnly {
 				val = "!" + id
 			}
 			if rt.Rules.Exact {

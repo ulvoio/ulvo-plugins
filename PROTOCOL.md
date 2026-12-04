@@ -33,7 +33,16 @@ The words "must" and "may" are requirements on a plugin or on the core.
   - `core.sock`: created by the core before the container starts. The
     plugin connects to it. Each plugin has its own; the socket is the
     plugin's identity, so there is no token.
-  - `plugin.sock`: created by the plugin, mode 0600. The core connects.
+  - `plugin.sock`: created by the plugin, mode 0600. The core connects. The
+    SDK's hook server refuses, before a byte is read, a peer that is inside
+    the plugin's own pid namespace (a helper of the plugin, or another
+    program of the container such as `cloudflared`): on Linux it reads
+    `SO_PEERCRED`, whose pid is translated into the namespace of the reader,
+    so the core, outside the container, reads as pid 0 and every process
+    inside reads as its pid. Round 14d. `PODOS_PLUGIN_SAME_PIDNS=1` (and
+    `sdk.Options.SamePIDNamespace`) turn the check off for tests that run a
+    fake core as a process beside the plugin; a plugin in a container never
+    sets it.
 - The environment and the command line never carry configuration or
   secrets. They arrive in the `hello` answer.
 - The process must stop within 10 seconds of `SIGTERM`. Standard output and
@@ -1239,6 +1248,16 @@ as written, and nothing of it reaches a backend.
    and a route without a host answer 421 on this listener. The daemon
    backend is never reached through it (so `Podos-Client`, `Podos-Scheme` and
    `Podos-Route`, which go only to the daemon backend, never appear here).
+   **Exception (round 14d, feature `console`):** a proxy that names `console`
+   serves one daemon route here: the one of key `server` whose host the core
+   marks with `edge_peer` (the own domain behind Cloudflare Access). It admits
+   it only from the default connection's container address (rule 1's check,
+   unchanged) and sends the daemon the four headers and, beside them,
+   `Podos-Via: edge` and `Podos-Access` (the value of the one
+   `Cf-Access-Jwt-Assertion` line; two lines are a 400, none: the header is
+   not sent). On every other listener and route neither header is ever sent,
+   and a visitor's `Podos-*` is still a 400. The daemon, not the proxy,
+   verifies the token. Section 13.16 says the rest.
 3. **The visitor header.** `edge.visitor_header` must occur exactly once, as
    one line, with one bare address: no list, no port, no brackets, no zone,
    no folded line, no spaces, no CIDR, no leading zeros in an IPv4 octet;
@@ -1317,6 +1336,43 @@ address), or when a host has `proxied` and the
 table has no `edge` section.
 
 The reason `origin_lock` joins the closed list of 13.10.
+
+### 13.16 The console route (round 14d, feature `console`)
+
+The own domain behind Cloudflare Access is the server's web UI. A proxy that
+declares `console` in `hello` serves, on the listener `edge` only, ONE daemon
+route: the route of `to_daemon` `server` whose host is an edge host (it has an
+`edge_peer`). Everything else of 13.14 holds for it unchanged: the peer and
+the host first (rule 1), then the visitor header (rule 3). Every other daemon
+route (`registry`, `acme`, `notice`), a `plain_only` route, a route without a
+host and a wildcard stay 421 on that listener.
+
+For such a request the daemon backend gets the four headers of today
+(`Podos-Route: server`, `Podos-Scheme: https`, `Podos-Client` the visitor's
+address, `Podos-Request-Id`) and, beside them:
+
+- `Podos-Via: edge`;
+- `Podos-Access`: the value of the ONE `Cf-Access-Jwt-Assertion` line, read
+  before `strip_headers` removes it. Two or more lines: 400, no backend is
+  dialled. No line, a line that does not have the characters of a JWT
+  (`A-Za-z0-9._-`) or one over 8192 bytes: `Podos-Access` is not sent (the
+  daemon refuses or lets the webhook path through; that is its decision).
+
+On every other listener and every other route (the same host on 80 and 443,
+every other daemon route, every service) `Podos-Via` and `Podos-Access` are
+never sent: the proxy deletes both, whatever the client sent (a client's own
+`Podos-*` line is a 400 first). The token is in no access-log field and no
+error-log line. A proxy refuses the whole table when a `server` route of an
+edge host is `plain_only` or not exact, or when an edge host has two of them.
+
+The suite's group `console` runs only for a proxy that declares the feature:
+the marked host from the right peer reaches the daemon with the four headers
+and the two; from another peer 421; the same host on 443 (and on 80, where an
+edge host answers 308) reaches the daemon without the two, even when the
+client sends `Cf-Access-Jwt-Assertion`; two assertion lines 400; a client's
+`Podos-Via` or `Podos-Access` 400; an unmarked `server` host, a `registry`
+route, the notice route and an `acme` route on the edge listener 421; a
+WebSocket upgrade on the marked host passes.
 
 ## 14. The proxy conformance suite
 
@@ -1590,6 +1646,14 @@ core stores a key only when its table names it as a non-secret field of that
 plugin, and drops every other key. The SDK function is `sdk.SetResult(out,
 map)`, called from the action before it returns; the last call wins.
 
+The last line may also carry `reveal` (round 14d): a secret the action shows
+once, such as a new service token's id and secret. It is text to text, at most
+4 entries (`sdk.MaxReveal`), a key and a value of at most 256 bytes each
+(`sdk.MaxRevealBytes`), on a `done` line only. The core hands it to the
+caller of that one request and puts it nowhere else: not in a log, an audit
+row, an event or the store. The SDK function is `sdk.RevealResult(out, map)`;
+a revealed value is not redacted. Additive: the protocol stays 0.4.
+
 ### 18.4 `POST /edge/converge`
 
 ```json
@@ -1612,6 +1676,19 @@ Deadline 120 seconds. The answer:
 {"hosts": [{"host": "app.example.com", "kind": "proxied", "detail": "record made by Podos"}],
  "sources": ["173.245.48.0/20", "2400:cb00::/32"]}
 ```
+
+`console` (round 14d, additive, protocol 0.4) is in the request only for the
+default connection with the console on: `{"host": "podos.example.com",
+"team": "name.cloudflareaccess.com", "aud": "..."}`; the host is NOT in
+`hosts`. The instance, read-only, proves that the Access application of that
+host exists with that AUD and exactly Podos' policies, and that the
+organization's auth domain is `team` (which must match
+`^[a-z0-9-]{1,63}\.cloudflareaccess\.com$`); it fetches the keys from
+`https://TEAM/cdn-cgi/access/certs` without ever sending its API token there;
+only then does it make the route and the record, as for an edge host. The
+answer carries `"console": {"kind": "edge|pending|refused", "detail": "...",
+"error": "...", "keys": [{"kid": "...", "n": "base64url", "e": "base64url"}]}`
+with at most 8 keys; the core drops a `kind` outside the three.
 
 `sources` is optional: the provider's own address ranges, the ones its proxy
 connects from (section 13.15). At most 64 entries of at most 64 bytes; the

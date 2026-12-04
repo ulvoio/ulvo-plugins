@@ -719,11 +719,11 @@ func (p *refProxy) flusher() {
 	}
 }
 
-// refFeatures is every rule feature but "edge" and "lock": the reference proxy
-// has no edge listener and no origin lock, so it must not declare the features
-// (their groups would run).
+// refFeatures is every rule feature but "edge", "lock" and "console": the
+// reference proxy has no edge listener, no origin lock and no console route, so
+// it must not declare these features: their groups would run.
 var refFeatures = slices.DeleteFunc(slices.Clone(pathrule.Features), func(s string) bool {
-	return s == sdk.FeatureEdge || s == sdk.FeatureLock
+	return s == sdk.FeatureEdge || s == sdk.FeatureLock || s == sdk.FeatureConsole
 })
 
 // refTarget is the reference proxy as a ProxyTarget.
@@ -743,7 +743,7 @@ func refTarget(skip map[string]string) ProxyTarget {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				_ = sdk.RunWith(ctx, sdk.Plugin{Name: "refproxy", Version: "0.0.1", Proxy: p, Features: refFeatures}, sdk.Options{Dir: dir, Log: io.Discard})
+				_ = sdk.RunWith(ctx, sdk.Plugin{Name: "refproxy", Version: "0.0.1", Proxy: p, Features: refFeatures}, sdk.Options{Dir: dir, Log: io.Discard, SamePIDNamespace: true})
 			}()
 			return func() {
 				cancel()

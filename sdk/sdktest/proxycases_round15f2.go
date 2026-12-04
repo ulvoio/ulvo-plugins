@@ -82,8 +82,8 @@ func caseRules2FeaturesHello(t *testing.T, f *pfx) {
 	}
 	have := hs[0].Features
 	for _, name := range pathrule.Features[features15f1:] {
-		if name == sdk.FeatureEdge || name == sdk.FeatureLock {
-			continue // optional: a plugin without the edge listener need not declare it (the edge group skips; the manifest comparison below still holds)
+		if name == sdk.FeatureEdge || name == sdk.FeatureLock || name == sdk.FeatureConsole {
+			continue // optional: a plugin without the edge listener, the origin lock or the console route need not declare the feature (its group skips; the manifest comparison below still holds)
 		}
 		why, listed := f.skip["feature:"+name]
 		switch declared := slices.Contains(have, name); {

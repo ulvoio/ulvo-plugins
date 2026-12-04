@@ -69,6 +69,7 @@ var ours = map[string]bool{
 	"host": true, "x-forwarded-for": true, "x-forwarded-proto": true, "x-forwarded-host": true,
 	"x-request-id": true, "upgrade": true, "connection": true,
 	"podos-route": true, "podos-client": true, "podos-scheme": true, "podos-request-id": true,
+	"podos-via": true, "podos-access": true,
 }
 
 var daemonKeys = map[string]bool{sdk.DaemonServer: true, sdk.DaemonRegistry: true, sdk.DaemonACME: true, sdk.DaemonNotice: true}
@@ -217,6 +218,9 @@ func parse(t sdk.ProxyTable) (*model, error) {
 	}
 	lock, err := adapter.CheckLock(t)
 	if err != nil {
+		return nil, err
+	}
+	if err := adapter.CheckConsole(t); err != nil {
 		return nil, err
 	}
 	m := &model{Daemon: dap.String(), Limits: l, Hosts: map[string]host{}, Routes: map[string]route{}, Sources: lock.Sources}

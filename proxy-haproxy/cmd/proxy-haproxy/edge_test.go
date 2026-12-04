@@ -16,7 +16,9 @@ func edgeTable() sdk.ProxyTable {
 		sdk.ProxyHost{Host: "nocert.example.com", TLS: "off", EdgePeer: "10.99.0.3"})
 	tb.Routes = append(tb.Routes,
 		sdk.ProxyRoute{ID: "e-1", Host: "edge.example.com", Path: "/", AllowPlainHTTP: true, Backends: []sdk.ProxyBackend{{Addr: "10.88.0.4:8080"}}},
-		sdk.ProxyRoute{ID: "e-d", Host: "edge.example.com", Path: "/_d/", ToDaemon: "server"},
+		sdk.ProxyRoute{ID: "e-d", Host: "edge.example.com", Path: "/_d/", ToDaemon: "registry"},
+		// round 14d: the server route of an edge host is the console route, served
+		sdk.ProxyRoute{ID: "e-c", Host: "edge.example.com", Path: "/console/", ToDaemon: "server"},
 		sdk.ProxyRoute{ID: "e-p", Host: "edge.example.com", Path: "/plain/", PlainOnly: true, Backends: []sdk.ProxyBackend{{Addr: "10.88.0.4:8080"}}},
 		sdk.ProxyRoute{ID: "e-n", Host: "nocert.example.com", Path: "/", Backends: []sdk.ProxyBackend{{Addr: "10.88.0.5:8080"}}})
 	return tb
@@ -34,7 +36,7 @@ func TestEdgeMapsAndHosts(t *testing.T) {
 	}
 	// every route of an edge host is in the edge route map; the ones the edge
 	// does not serve have the value !ID
-	for _, want := range []string{"edge.example.com/ e-1\n", "edge.example.com/_d/ !e-d\n", "edge.example.com/plain/ !e-p\n", "nocert.example.com/ e-n\n"} {
+	for _, want := range []string{"edge.example.com/ e-1\n", "edge.example.com/_d/ !e-d\n", "edge.example.com/console/ e-c\n", "edge.example.com/plain/ !e-p\n", "nocert.example.com/ e-n\n"} {
 		if !strings.Contains(f.Maps["routeedge"], want) {
 			t.Errorf("routeedge lacks %q: %q", want, f.Maps["routeedge"])
 		}

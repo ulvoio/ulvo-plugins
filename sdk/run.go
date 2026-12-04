@@ -31,6 +31,12 @@ type Options struct {
 	// BodyReadTimeout bounds the time to read one hook's request body.
 	// Default 30 seconds.
 	BodyReadTimeout time.Duration
+	// SamePIDNamespace serves a caller of the plugin's own pid namespace. By
+	// default such a caller is refused (Linux; PROTOCOL.md 13.16's Q5): only the
+	// core, outside the container, calls the hooks. Tests that run the plugin
+	// and a fake core as processes of one namespace set it, or
+	// EnvSamePIDNamespace for a plugin binary they start.
+	SamePIDNamespace bool
 }
 
 // Run serves the plugin until ctx is done or SIGTERM/SIGINT arrives, then
@@ -91,6 +97,9 @@ func RunWith(ctx context.Context, p Plugin, o Options) error {
 		MaxBody:       MaxTableBytes,
 	}
 	serveErr := make(chan error, 1)
+	if !o.SamePIDNamespace && os.Getenv(EnvSamePIDNamespace) != "1" {
+		ln = newPeerGuard(ln, log)
+	}
 	go func() { serveErr <- srv.Serve(ln) }()
 
 	err = s.start(ctx, o.HelloTimeout)

@@ -54,8 +54,16 @@ const (
 	HeaderRoute  = "Podos-Route"  // the to_daemon key; only to the daemon backend
 	HeaderClient = "Podos-Client" // the visitor's address; only to the daemon backend
 	HeaderScheme = "Podos-Scheme" // "http" or "https"; only to the daemon backend
-
+	// HeaderVia is ViaEdge, and HeaderAccess is the value of the one
+	// Cf-Access-Jwt-Assertion line, on a request of the edge listener to a
+	// daemon route of key "server" that is marked edge (feature "console",
+	// PROTOCOL.md 13.16). Never on another listener or route.
+	HeaderVia    = "Podos-Via"
+	HeaderAccess = "Podos-Access"
 )
+
+// ViaEdge is the only value of HeaderVia.
+const ViaEdge = "edge"
 
 // Keys of Route.ToDaemon.
 const (
@@ -342,6 +350,10 @@ const (
 	// host marked Proxied. The core sends ProxyEdge.Sources and
 	// ProxyHost.Proxied only to a proxy that names it.
 	FeatureLock = "lock"
+	// FeatureConsole (round 14d): the proxy admits a daemon route of key
+	// "server" on the edge listener, for a host marked edge, and sends
+	// HeaderVia and HeaderAccess (PROTOCOL.md 13.16).
+	FeatureConsole = "console"
 )
 
 // Values of ProxyHost.Proxied, and the most entries of ProxyEdge.Sources (and

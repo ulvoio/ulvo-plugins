@@ -15,7 +15,7 @@ cpus = 0.25
 name = "api_token"
 type = "secret"
 label = "API token"
-description = "Token with the permissions Zone, Zone, Read; Zone, DNS, Edit; SSL and Certificates, Edit; Zone Settings, Read and, for a tunnel, Account, Cloudflare Tunnel, Edit."
+description = "Token with the permissions Zone, Zone, Read; Zone, DNS, Edit; SSL and Certificates, Edit; Zone Settings, Read and, for a tunnel, Account, Cloudflare Tunnel, Edit. Needed for the console only (podos cloudflare console on): Account, Access: Apps and Policies, Edit; Account, Access: Service Tokens, Edit (with --cli); Account, Access: Organizations, Identity Providers, and Groups, Edit."
 required = true
 
 [[config]]
@@ -41,4 +41,8 @@ description = "Show the token, the zones and their SSL/TLS mode, the hosts, the 
 
 [[action]]
 name = "disconnect"
-description = "Remove the A and TXT records, routes and tunnel that Podos made at Cloudflare."
+description = "Remove the A and TXT records, routes and tunnel that Podos made at Cloudflare, and the console's Access objects."
+
+[[action]]
+name = "console"
+description = "Put a Cloudflare Access application in front of the server's own domain (state on) or take it away (state off). Args: state, host, emails, cli, new_token."

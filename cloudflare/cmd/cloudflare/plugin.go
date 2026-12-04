@@ -36,7 +36,9 @@ type options struct {
 	restTTL   time.Duration // a converge with the same hosts is answered from memory this long
 	retryWait time.Duration // between the attempts to delete a tunnel (code 1022)
 	sleep     func(context.Context, time.Duration) error
-	ipsEvery  time.Duration // between the reads of Cloudflare's address list (default 1 h)
+	ipsEvery  time.Duration            // between the reads of Cloudflare's address list (default 1 h)
+	certsURL  func(team string) string // tests only: where the team's keys are read
+
 	// dns/present: how the value is looked for after the record is made
 	// (M8): every dnsPoll for at most dnsWait, then dnsGrace more.
 	lookupTXT func(ctx context.Context, name string) ([]string, error)
@@ -127,6 +129,11 @@ type plugin struct {
 	signed       bool              // a certificate was signed with this token in this run
 	ips          ipList            // Cloudflare's address ranges, for edge/converge
 	denyDNS      bool              // the last list or write of records was refused
+	// certs reads the team's keys: a client with no token at all.
+	certs *plainClient
+	// preserve is the console host whose proof got no answer in the running
+	// converge: its route and record stay as they are (console.go).
+	preserve map[string]bool
 }
 
 func newPlugin(o options) *plugin {
@@ -138,7 +145,7 @@ func (p *plugin) sdkPlugin() sdk.Plugin {
 		Name: pluginName, Version: pluginVersion,
 		ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
 		Edge:            p, DNS: p, Certificates: p, ConfigChanged: p.configChanged,
-		Actions: map[string]sdk.Action{"connect": p.connect, "status": p.status, "disconnect": p.disconnect},
+		Actions: map[string]sdk.Action{"connect": p.connect, "status": p.status, "disconnect": p.disconnect, "console": p.console},
 	}
 }
 

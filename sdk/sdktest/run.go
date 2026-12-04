@@ -56,6 +56,8 @@ func (c *Core) StartWith(p sdk.Plugin, o sdk.Options) *Running {
 	if o.Log == nil {
 		o.Log = r.log
 	}
+	// The fake core and the plugin are processes of one pid namespace.
+	o.SamePIDNamespace = true
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
 	run := c.runner
