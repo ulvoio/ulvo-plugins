@@ -1681,7 +1681,7 @@ Deadline 120 seconds. The answer:
 default connection with the console on: `{"host": "ulvo.example.com",
 "team": "name.cloudflareaccess.com", "aud": "..."}`; the host is NOT in
 `hosts`. The instance, read-only, proves that the Access application of that
-host exists with that AUD and exactly Ulvo' policies, and that the
+host exists with that AUD and exactly Ulvo's policies, and that the
 organization's auth domain is `team` (which must match
 `^[a-z0-9-]{1,63}\.cloudflareaccess\.com$`); it fetches the keys from
 `https://TEAM/cdn-cgi/access/certs` without ever sending its API token there;
