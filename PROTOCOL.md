@@ -521,7 +521,7 @@ ulvo cloudflare --help
       "versions": [
         {
           "version": "0.1.0",
-          "image": "ghcr.io/ulvoio/plugin-cloudflare",
+          "image": "ghcr.io/ulvoio/ulvo-plugins/cloudflare",
           "digest": "sha256:…",
           "protocols": ["0.4"],
           "capabilities": ["dns", "certificates", "ingress-policy", "domains-read"],
