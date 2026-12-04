@@ -90,6 +90,9 @@ type host struct {
 	// EdgePeer (round 14a): the host is an edge host, served on the edge
 	// listener to this IPv4 peer only (the line "PEER|HOST" of the map edge).
 	EdgePeer string
+	// Proxied (round 14c, 13.15): the host is marked: the flag "l" (lock) or
+	// "o" (open) of the hosts map. The list of sources is the map `sources`.
+	Proxied string
 }
 
 type route struct {
@@ -134,6 +137,9 @@ type model struct {
 	// EdgeHeader is the visitor header of the edge listener, lower case; empty
 	// when the table has no edge section (round 14a).
 	EdgeHeader string
+	// Sources are the prefixes of the origin lock (13.15), the lines of the map
+	// `sources`; a changed list is a runtime push, never a reload.
+	Sources []netip.Prefix
 }
 
 // certIDs are the certificates the table needs, sorted.
@@ -209,7 +215,11 @@ func parse(t sdk.ProxyTable) (*model, error) {
 	if err != nil {
 		return nil, fmt.Errorf("daemon_backend: %w", err)
 	}
-	m := &model{Daemon: dap.String(), Limits: l, Hosts: map[string]host{}, Routes: map[string]route{}}
+	lock, err := adapter.CheckLock(t)
+	if err != nil {
+		return nil, err
+	}
+	m := &model{Daemon: dap.String(), Limits: l, Hosts: map[string]host{}, Routes: map[string]route{}, Sources: lock.Sources}
 	if len(t.Routes) > maxRoutes || len(t.Hosts) > maxRoutes {
 		return nil, fmt.Errorf("the table is too large")
 	}
@@ -238,7 +248,7 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		if _, dup := m.Hosts[k]; dup {
 			return nil, fmt.Errorf("host %s is listed twice", k)
 		}
-		r := host{Name: k, Redirect: h.RedirectHTTPS, HSTS: h.HSTS, Guarded: h.Guarded, StripBasic: h.StripBasic}
+		r := host{Name: k, Redirect: h.RedirectHTTPS, HSTS: h.HSTS, Guarded: h.Guarded, StripBasic: h.StripBasic, Proxied: h.Proxied}
 		switch h.TLS {
 		case "on":
 			if !certPattern.MatchString(h.Certificate) {

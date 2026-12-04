@@ -234,7 +234,7 @@ func (p *proxy) pushMaps(have, want map[string]string) error {
 }
 
 // hostFlags is the order of the flags of a line of the hosts map.
-const hostFlags = "xrhgeb"
+const hostFlags = "xrhtgecblo"
 
 // unionMap is the content of a map while a change is half made: every line of
 // the old content, with the line of the new content where both have the key,

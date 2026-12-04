@@ -221,6 +221,6 @@ func (p *plugin) Sign(ctx context.Context, r sdk.SignRequest) (sdk.SignResponse,
 		}
 		return sdk.SignResponse{}, p.apiToSDK(err)
 	}
-	p.denySign = false
+	p.denySign, p.signed = false, true
 	return sdk.SignResponse{ChainPEM: cert}, nil
 }

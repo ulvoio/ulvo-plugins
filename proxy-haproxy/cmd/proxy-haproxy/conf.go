@@ -81,8 +81,12 @@ var (
 	// map of "PEER|HOST" (edge). A host becomes servable on the edge when its
 	// line in edge is added, which is the LAST add; it stops being servable with
 	// the FIRST drop. A change of a host's peer is such a pair of lines.
-	routingAdd  = []string{"exact80", "exact443", "exactedge", "route80", "route443", "routeedge", "acme", "guard", "hosts", "edge"}
-	routingDrop = []string{"edge", "route80", "route443", "routeedge", "exact80", "exact443", "exactedge", "acme", "guard", "hosts"}
+	//
+	// Round 14c: `sources` (the origin lock's prefixes, 13.15) is added FIRST, so
+	// a host's lock flag never meets a list that is not there yet, and dropped
+	// last. A host with the flag and no list answers 403 to everybody.
+	routingAdd  = []string{"sources", "exact80", "exact443", "exactedge", "route80", "route443", "routeedge", "acme", "guard", "hosts", "edge"}
+	routingDrop = []string{"edge", "route80", "route443", "routeedge", "exact80", "exact443", "exactedge", "acme", "guard", "hosts", "sources"}
 	mapNames    = slices.Concat(perIDMaps, routingAdd)
 )
 
@@ -343,6 +347,12 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 		}
 	}
 	if !edge {
+		// The names of strip_headers go first on the public frontends, the visitor
+		// header among them: the origin lock (lock.go) reads it from these two.
+		if m.EdgeHeader != "" {
+			r(fmt.Sprintf(`http-request set-var(txn.vhc) req.fhdr_cnt(%s)`, m.EdgeHeader))
+			r(fmt.Sprintf(`http-request set-var(txn.vh) req.fhdr(%s)`, m.EdgeHeader))
+		}
 		strip()
 	}
 	r(`http-request del-header _ -m sub`)
@@ -393,6 +403,9 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 		visitorRules(r, ret, m.EdgeHeader)
 		strip()
 		r(`http-request set-var(txn.client) src,regsub(^::ffff:,)`)
+	} else if m.EdgeHeader != "" {
+		// a table with an edge section (an edge peer or a marked host, 13.15)
+		lockRules(r, ret, l)
 	}
 	// No set-log-level silent here (15d): a request no route took (unknown host,
 	// the redirect) is logged with an empty id and counted as unrouted.
@@ -547,10 +560,19 @@ func (m *model) maps() map[string]string {
 		if hr.StripBasic {
 			flags += "b"
 		}
+		switch hr.Proxied {
+		case sdk.ProxiedLock:
+			flags += "l"
+		case sdk.ProxiedOpen:
+			flags += "o"
+		}
 		line("hosts", h, flags)
 		if hr.EdgePeer != "" {
 			line("edge", hr.EdgePeer+"|"+h, "1")
 		}
+	}
+	for _, p := range m.Sources {
+		line("sources", p.String(), "1")
 	}
 	// the auth records, sorted (the key and the realm; one line a user)
 	for _, aid := range slices.Sorted(maps.Keys(m.Auth)) {

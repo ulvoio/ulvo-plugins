@@ -101,6 +101,10 @@ type Fake struct {
 	issued   []Issued
 	// down1070 makes every tunnel call answer 1070 (the tunnel API's outage).
 	down1070 bool
+	// ips is what GET /ips answers; ipsFail makes it answer 500.
+	ipsV4, ipsV6 []string
+	ipsFail      bool
+	ipsAuth      bool // a call of /ips carried an Authorization header
 	// Redirect makes every call answer 302 to this address.
 	Redirect string
 	// ServerAddr is the address Server listens on (127.0.0.1:port).
@@ -129,6 +133,7 @@ func New(token string) *Fake {
 	f := &Fake{
 		Token: token, records: map[string]*Record{}, tunnels: map[string]*Tunnel{},
 		denied: map[string]bool{}, sslMode: map[string]string{},
+		ipsV4: []string{"198.51.100.0/24"}, ipsV6: []string{"2606:4700::/32"},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	return f
@@ -290,6 +295,27 @@ func (f *Fake) SetFail9109(on bool) {
 	f.mu.Unlock()
 }
 
+// SetIPs sets the address ranges that GET /ips answers (nil and nil: none).
+func (f *Fake) SetIPs(v4, v6 []string) {
+	f.mu.Lock()
+	f.ipsV4, f.ipsV6 = append([]string(nil), v4...), append([]string(nil), v6...)
+	f.mu.Unlock()
+}
+
+// SetIPsFail makes GET /ips answer 500 (on) or work again (off).
+func (f *Fake) SetIPsFail(on bool) {
+	f.mu.Lock()
+	f.ipsFail = on
+	f.mu.Unlock()
+}
+
+// IPsSawAuth reports whether any call of /ips carried an Authorization header.
+func (f *Fake) IPsSawAuth() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ipsAuth
+}
+
 // Issued returns the certificates signed so far.
 func (f *Fake) Issued() []Issued {
 	f.mu.Lock()
@@ -446,6 +472,18 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.echoFail.Load() {
 		reply(w, 500, nil, nil, apiErr{1000, "rejected the credential " + f.Token})
+		return
+	}
+	if r.URL.Path == "/client/v4/ips" && r.Method == "GET" {
+		// Public, like the real one: no Bearer check.
+		if r.Header.Get("Authorization") != "" {
+			f.ipsAuth = true
+		}
+		if f.ipsFail {
+			reply(w, 500, nil, nil, apiErr{1000, "the list is not available"})
+			return
+		}
+		reply(w, 200, map[string]any{"ipv4_cidrs": f.ipsV4, "ipv6_cidrs": f.ipsV6, "etag": "fake"}, nil)
 		return
 	}
 	if r.Header.Get("Authorization") != "Bearer "+f.Token {

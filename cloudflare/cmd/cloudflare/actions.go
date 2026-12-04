@@ -77,6 +77,7 @@ func (p *plugin) status(ctx context.Context, _ sdk.Args, out sdk.LineWriter) err
 // permission that is missing, by name.
 func (p *plugin) statusRecords(ctx context.Context, out sdk.LineWriter, zones []zone) {
 	_ = p.say(out, "address: %s", orNone(p.lastAddress))
+	_ = p.say(out, "%s", p.ipsStatusLine(ctx))
 	hosts := make([]string, 0, len(p.hostState))
 	for h := range p.hostState {
 		hosts = append(hosts, h)
@@ -120,9 +121,12 @@ func (p *plugin) statusRecords(ctx context.Context, out sdk.LineWriter, zones []
 	if p.denyDNS {
 		_ = p.say(out, "permission missing: %s", permDNS)
 	}
-	if p.denySign {
+	switch {
+	case p.denySign:
 		_ = p.say(out, "permission missing: %s (the last certificate request was refused)", permSSLEdit)
-	} else {
+	case p.signed:
+		_ = p.say(out, "%s: works (a certificate was signed with this token)", permSSLEdit)
+	default:
 		_ = p.say(out, "%s cannot be checked before the first certificate is signed: a list without it is no promise that the token has it", permSSLEdit)
 	}
 }

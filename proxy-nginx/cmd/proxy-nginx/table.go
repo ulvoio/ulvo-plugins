@@ -77,6 +77,9 @@ type hostRec struct {
 	// E: an edge host (it has an edge_peer): route.js does not let a route's
 	// allow-plain-http serve it on port 80.
 	E bool `json:"e,omitempty"`
+	// P: a host marked proxied (13.15): "l" lock, "o" open. route.js judges the
+	// socket's peer against the list under the key " sources".
+	P string `json:"p,omitempty"`
 }
 
 // segments is the number of segments of a route's path: normPath leaves no
@@ -323,6 +326,10 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 	if _, err := netip.ParseAddrPort(t.DaemonBackend); err != nil {
 		return nil, nil, nil, fmt.Errorf("daemon_backend: %w", err)
 	}
+	lock, err := adapter.CheckLock(t)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	recs, err := authRecords(t.Auth)
 	if err != nil {
 		return nil, nil, nil, err
@@ -356,6 +363,12 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 			return nil, nil, nil, fmt.Errorf("host %q is not valid", h.Host)
 		}
 		r := hostRec{R: h.RedirectHTTPS, H: h.HSTS, G: h.Guarded, X: hasExact[k], D: max(depth[k], depth[""]), HBA: h.StripBasic, E: h.EdgePeer != "" && t.Edge != nil}
+		switch h.Proxied {
+		case sdk.ProxiedLock:
+			r.P = "l"
+		case sdk.ProxiedOpen:
+			r.P = "o"
+		}
 		if h.TLS == "on" {
 			if h.Certificate == "" {
 				return nil, nil, nil, fmt.Errorf("host %s: tls on without a certificate", k)
@@ -391,6 +404,13 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 			return nil, nil, nil, fmt.Errorf("edge.visitor_header is not a header name")
 		}
 		w["hosts"][" edge_header"] = t.Edge.VisitorHeader
+		// The list of the origin lock (13.15) lives in the dictionary: a changed
+		// list is a push, never a reload. Absent when empty: a lock host then
+		// answers 403 to everybody.
+		if len(lock.Sources) > 0 {
+			b, _ := json.Marshal(lock.Ranges())
+			w["hosts"][" sources"] = string(b)
+		}
 	}
 	for _, rt := range t.Routes {
 		k := strings.ToLower(rt.Host)

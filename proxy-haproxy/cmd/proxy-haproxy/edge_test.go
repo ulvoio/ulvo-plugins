@@ -93,8 +93,18 @@ func TestEdgeFrontendOrder(t *testing.T) {
 	if k := strings.Index(fe, "set-src"); k < strings.Index(fe, "map_str(/run/p/cfg/m/edge.map)") {
 		t.Errorf("set-src before the peer lookup")
 	}
-	if strings.Contains(cfg[:i], "set-src") {
-		t.Errorf("a public frontend has set-src")
+	// Round 14c (13.15): a public frontend has set-src for a peer inside the
+	// origin lock only, after the 403 and from the connection's own address.
+	pub := cfg[:i]
+	if k := strings.Index(pub, "set-src"); k >= 0 {
+		line := pub[k:]
+		line = line[:strings.Index(line, "\n")]
+		if !strings.Contains(line, "if { var(txn.rv) -m found }") {
+			t.Errorf("a public frontend's set-src is not for the origin lock: %q", line)
+		}
+		if strings.Index(pub, "status 403") > k || strings.Contains(pub, "set-var(txn.peerhex) src,hex") {
+			t.Errorf("the lock's 403 must come before set-src, and the peer is fc_src")
+		}
 	}
 	// the visitor header is not removed before it is read, and the public
 	// frontends strip at once

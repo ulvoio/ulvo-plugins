@@ -74,8 +74,8 @@ func TestLocalRateTableCapacityAndStatus(t *testing.T) {
 	tbl := sdk.ProxyTable{DaemonBackend: addr,
 		Limits: sdk.ProxyLimits{HeaderBytes: 32768, HeaderTimeoutSeconds: 10, IdleTimeoutSeconds: 120,
 			BodyIdleTimeoutSeconds: 60, DialTimeoutSeconds: 5, DialAttempts: 3, HTTP2MaxStreams: 32},
-		Hosts:  []sdk.ProxyHost{{Host: "l.test", TLS: "off", Guarded: true}},
-		Routes: []sdk.ProxyRoute{rt("r-root", "/"), r}, Policy: sdk.ProxyPolicy{AllowedSources: []string{}},
+		Hosts:        []sdk.ProxyHost{{Host: "l.test", TLS: "off", Guarded: true}},
+		Routes:       []sdk.ProxyRoute{rt("r-root", "/"), r},
 		StripHeaders: []string{"forwarded", "x-forwarded-for", "x-real-ip"}}
 	actx, acancel := context.WithTimeout(context.Background(), sdk.ApplyDeadline+5*time.Second)
 	defer acancel()

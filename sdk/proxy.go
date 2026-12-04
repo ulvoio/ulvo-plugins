@@ -86,7 +86,6 @@ type ProxyTable struct {
 	Limits        ProxyLimits  `json:"limits"`
 	Hosts         []ProxyHost  `json:"hosts"`
 	Routes        []ProxyRoute `json:"routes"`
-	Policy        ProxyPolicy  `json:"policy"`
 	// StripHeaders are request header names the proxy removes from every
 	// request of a visitor before it sets its own (lower case). A request
 	// with any header that starts with "podos-" is refused with 400.
@@ -106,6 +105,11 @@ type ProxyEdge struct {
 	// VisitorHeader is the one request header the visitor's address is read
 	// from on the edge listener (lower case), from the provider's table entry.
 	VisitorHeader string `json:"visitor_header"`
+	// Sources are the masked address prefixes (both families) of the provider
+	// that carries the visitors; at most MaxSources. Feature "lock"
+	// (PROTOCOL.md 13.15). Set when the table has an edge peer function or a
+	// host with Proxied set.
+	Sources []string `json:"sources,omitempty"`
 }
 
 // ProxyAuthRecord is one password on the wire (round 15f-2).
@@ -188,6 +192,10 @@ type ProxyHost struct {
 	// edge listener to a connection whose peer address is exactly this IPv4
 	// address, and to no other. Never set on a wildcard (protocol 0.4).
 	EdgePeer string `json:"edge_peer,omitempty"`
+	// Proxied is "", ProxiedLock or ProxiedOpen (feature "lock", PROTOCOL.md
+	// 13.15). Never set on an edge host or on a host a route sends to the
+	// daemon.
+	Proxied string `json:"proxied,omitempty"`
 }
 
 // Route is one host and path prefix. It has Backends or ToDaemon, never both.
@@ -286,13 +294,6 @@ type ProxyBackend struct {
 	Weight int    `json:"weight"`
 }
 
-// Policy is the server-wide ingress policy (a provider plugin may set it).
-type ProxyPolicy struct {
-	AllowedSources       []string `json:"allowed_sources"`
-	VisitorAddressHeader string   `json:"visitor_address_header"`
-	ClientCAPEM          string   `json:"client_ca_pem"`
-}
-
 // Applied is the answer of the apply hook: the proxy serves this generation.
 type ProxyApplied struct {
 	Generation uint64 `json:"generation"`
@@ -337,6 +338,18 @@ const (
 	// six rules of PROTOCOL.md 13.14. The core sends ProxyTable.Edge,
 	// ProxyHost.EdgePeer and the listener "edge" only to a proxy that names it.
 	FeatureEdge = "edge"
+	// FeatureLock: the proxy keeps the six rules of PROTOCOL.md 13.15 for a
+	// host marked Proxied. The core sends ProxyEdge.Sources and
+	// ProxyHost.Proxied only to a proxy that names it.
+	FeatureLock = "lock"
+)
+
+// Values of ProxyHost.Proxied, and the most entries of ProxyEdge.Sources (and
+// of EdgeResponse.Sources).
+const (
+	ProxiedLock = "lock"
+	ProxiedOpen = "open"
+	MaxSources  = 64
 )
 
 // Status is the answer of the status hook.

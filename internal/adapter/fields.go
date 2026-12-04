@@ -202,6 +202,8 @@ func closedReason(v []byte) string {
 		return sdk.ReasonRate
 	case sdk.ReasonBusy:
 		return sdk.ReasonBusy
+	case sdk.ReasonOriginLock:
+		return sdk.ReasonOriginLock
 	}
 	return ""
 }

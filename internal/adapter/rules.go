@@ -32,15 +32,10 @@ type RuleSplit struct {
 	RuleRoutes int
 }
 
-// ErrVisitorAddressHeader is the refusal of a table that has address rules
-// and names a visitor address header: the peer of the socket is the only
-// address a rule sees.
-var ErrVisitorAddressHeader = errors.New("policy.visitor_address_header is set, and a route has an address rule: a rule sees the peer of the connection only")
-
 // SplitRules checks the rule fields of every route of t with
 // [pathrule.CheckFields] and splits the table into routes to install and
 // routes to install closed. The error is the refusal of the WHOLE table
-// (today only [ErrVisitorAddressHeader]); a refused rule field never fails
+// (an auth list that is not valid); a refused rule field never fails
 // the table.
 //
 // It is SplitRulesWith with no round 15f-2 feature declared.
@@ -66,9 +61,6 @@ func SplitRulesWith(t sdk.ProxyTable, declared []string) (RuleSplit, error) {
 	out.Refused = refused
 	out.Table.Routes = make([]sdk.ProxyRoute, len(t.Routes))
 	for i, r := range t.Routes {
-		if t.Policy.VisitorAddressHeader != "" && hasAddressRule(r) {
-			return RuleSplit{}, ErrVisitorAddressHeader
-		}
 		f := Fields(r)
 		ps := pathrule.CheckFields(f)
 		if len(ps) == 0 {
@@ -258,8 +250,6 @@ func HasRuleFields(r sdk.ProxyRoute) bool {
 		len(r.NoDefaultHeaders) > 0 || r.AllowSet || len(r.Allow) > 0 || len(r.Deny) > 0 ||
 		r.Auth != "" || r.Rate != nil || r.MaxRequests != nil || r.Cookies != nil || r.RequestHeaders != nil
 }
-
-func hasAddressRule(r sdk.ProxyRoute) bool { return r.AllowSet || len(r.Allow) > 0 || len(r.Deny) > 0 }
 
 // closed returns r without backends, daemon key and rule fields, but with its
 // key (host, path, Exact) kept.

@@ -101,9 +101,9 @@ func TestReasonMapUsesTheClosedList(t *testing.T) {
 	}
 	// connect_timeout has no conformance case on a real proxy; bad_request (the
 	// guarded host's 400), rule and address (round 15f), password, rate and busy
-	// (round 15f-2) have
-	if n != 12 || strings.Contains(block, "connect_timeout") {
-		t.Errorf("%d reasons in the map, want the 12 that have a case", n)
+	// (round 15f-2) and origin_lock (round 14c) have
+	if n != 13 || strings.Contains(block, "connect_timeout") {
+		t.Errorf("%d reasons in the map, want the 13 that have a case", n)
 	}
 	// the cheap exit for 1xx to 3xx comes first: the other patterns are not run
 	if strings.Index(block, `"~^[123]" "";`) < 0 || strings.Index(block, `"~^[123]" "";`) > strings.Index(block, "no_backend") {

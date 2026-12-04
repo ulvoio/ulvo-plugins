@@ -108,6 +108,9 @@ func (p *plugin) ConvergeEdge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeR
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	res, err := p.converge(ctx, r)
+	if err == nil && !p.tunnelOn {
+		res.Sources = p.ips.sources()
+	}
 	if err != nil {
 		p.lastErr = clean(err.Error(), p.token)
 		var se *sdk.Error

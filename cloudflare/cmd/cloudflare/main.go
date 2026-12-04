@@ -26,12 +26,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "plugin: cannot set RLIMIT_CORE to 0:", err)
 	}
 	p := newPlugin(options{})
+	p.startIPs() // reads Cloudflare's address list beside the hello
 	sdk.Main(p.sdkPlugin())
 	p.shutdown()
 }
 
 // shutdown stops cloudflared after SIGTERM.
 func (p *plugin) shutdown() {
+	p.stopIPs()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.sup != nil {

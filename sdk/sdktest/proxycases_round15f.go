@@ -2,7 +2,6 @@ package sdktest
 
 import (
 	"bufio"
-	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -94,8 +93,7 @@ func (f *pfx) needFeatures(t *testing.T, want ...string) {
 
 // caseRulesFeaturesHello: the hello speaks 0.4, declares every feature of
 // pathrule.Features (each once) and the manifest's [proxy] features list the
-// same names; a table with visitor_address_header and an address rule is
-// refused as a whole.
+// same names.
 func caseRulesFeaturesHello(t *testing.T, f *pfx) {
 	hs := f.core.Hellos()
 	if len(hs) != 1 {
@@ -127,17 +125,6 @@ func caseRulesFeaturesHello(t *testing.T, f *pfx) {
 	sort.Strings(m)
 	if !slices.Equal(m, got) {
 		t.Errorf("the manifest's [proxy] features are %v, the hello's are %v: they must be the same names (set ProxyTarget.Manifest.Features from podos-plugin.toml)", f.core.opts.Manifest.Features, h.Features)
-	}
-
-	b := newBackend(t, "a", nil)
-	r := rt("r-1", "app.example.com", "/", b)
-	r.Allow, r.AllowSet = []string{"10.0.0.0/8"}, true
-	tbl := f.table(nil, r)
-	tbl.Policy.VisitorAddressHeader = "X-Real-Ip"
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if _, err := f.core.ProxyApply(ctx, tbl); err == nil {
-		t.Errorf("a table with policy.visitor_address_header and an address rule must be refused: the peer is the only address a rule sees")
 	}
 }
 

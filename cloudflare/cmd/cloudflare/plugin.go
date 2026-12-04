@@ -36,6 +36,7 @@ type options struct {
 	restTTL   time.Duration // a converge with the same hosts is answered from memory this long
 	retryWait time.Duration // between the attempts to delete a tunnel (code 1022)
 	sleep     func(context.Context, time.Duration) error
+	ipsEvery  time.Duration // between the reads of Cloudflare's address list (default 1 h)
 	// dns/present: how the value is looked for after the record is made
 	// (M8): every dnsPoll for at most dnsWait, then dnsGrace more.
 	lookupTXT func(ctx context.Context, name string) ([]string, error)
@@ -123,6 +124,8 @@ type plugin struct {
 	zoneModes    map[string]string // zone name -> SSL/TLS mode, "" when not readable
 	denySettings bool              // the last read of a zone's SSL/TLS mode was refused
 	denySign     bool              // the last certificate request was refused
+	signed       bool              // a certificate was signed with this token in this run
+	ips          ipList            // Cloudflare's address ranges, for edge/converge
 	denyDNS      bool              // the last list or write of records was refused
 }
 
@@ -183,6 +186,7 @@ func (p *plugin) configChanged(ctx context.Context, cfg sdk.Config, _ int) error
 			p.api.sleep = p.opts.sleep
 		}
 		p.zoneCache, p.cache = nil, cacheEntry{}
+		p.signed, p.denySign = false, false
 		p.tunnelChecked = false
 		if strings.TrimSpace(s["tunnel_id"]) == "" {
 			p.tunnelID = ""

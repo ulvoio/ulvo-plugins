@@ -87,6 +87,9 @@ var (
 )
 
 func ensurePeerRoute(a netip.Addr) error {
+	if is6to4(a) {
+		return ensure6to4Route()
+	}
 	if !netip.MustParsePrefix("2001:db8::/32").Contains(a) {
 		return nil // ::1 and the like
 	}

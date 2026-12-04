@@ -188,7 +188,7 @@ func (f *pfx) table(hosts []sdk.ProxyHost, routes ...sdk.ProxyRoute) sdk.ProxyTa
 	}
 	return sdk.ProxyTable{
 		DaemonBackend: f.daemon.addr, Limits: f.limits, Hosts: hosts, Routes: routes,
-		Policy: sdk.ProxyPolicy{AllowedSources: []string{}}, StripHeaders: defaultStrip,
+		StripHeaders: defaultStrip,
 	}
 }
 

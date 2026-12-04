@@ -117,3 +117,29 @@ func TestHelloCarriesFeatures(t *testing.T) {
 		t.Errorf("a provider's hello carries features: %s", b)
 	}
 }
+
+func TestRound14cLockWire(t *testing.T) {
+	if sdk.FeatureLock != "lock" || sdk.ProxiedLock != "lock" || sdk.ProxiedOpen != "open" || sdk.MaxSources != 64 || sdk.ReasonOriginLock != "origin_lock" {
+		t.Errorf("constants changed")
+	}
+	if !slices.Contains(sdk.Reasons[:], sdk.ReasonOriginLock) {
+		t.Errorf("origin_lock is not in Reasons")
+	}
+	b, _ := json.Marshal(sdk.ProxyTable{Edge: &sdk.ProxyEdge{VisitorHeader: "cf-connecting-ip", Sources: []string{"173.245.48.0/20"}}, Hosts: []sdk.ProxyHost{{Host: "a.test", Proxied: sdk.ProxiedLock}}})
+	for _, w := range []string{`"sources":["173.245.48.0/20"]`, `"proxied":"lock"`} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("%s lacks %s", b, w)
+		}
+	}
+	if strings.Contains(string(b), `"policy"`) {
+		t.Errorf("%s has a policy", b)
+	}
+	b, _ = json.Marshal(sdk.EdgeResponse{Sources: []string{"2400:cb00::/32"}})
+	if !strings.Contains(string(b), `"sources":["2400:cb00::/32"]`) {
+		t.Errorf("got %s", b)
+	}
+	b, _ = json.Marshal(sdk.EdgeResponse{})
+	if strings.Contains(string(b), "sources") {
+		t.Errorf("got %s", b)
+	}
+}

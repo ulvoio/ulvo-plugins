@@ -186,27 +186,6 @@ func TestSplitRulesNoRulesIsUntouched(t *testing.T) {
 	}
 }
 
-func TestSplitRulesVisitorAddressHeader(t *testing.T) {
-	withRule := routeOf("r-1", pathrule.Fields{Allow: []string{"10.0.0.0/8"}, AllowSet: true})
-	plain := routeOf("r-2", pathrule.Fields{})
-	for name, c := range map[string]struct {
-		route sdk.ProxyRoute
-		fails bool
-	}{
-		"allow":      {withRule, true},
-		"deny":       {routeOf("r-3", pathrule.Fields{Deny: []string{"10.0.0.0/8"}}), true},
-		"allow_set":  {routeOf("r-4", pathrule.Fields{AllowSet: true}), true},
-		"no address": {plain, false},
-	} {
-		in := sdk.ProxyTable{Routes: []sdk.ProxyRoute{c.route}}
-		in.Policy.VisitorAddressHeader = "X-Real-Ip"
-		_, err := SplitRules(in)
-		if (err != nil) != c.fails {
-			t.Errorf("%s: err %v, want failure %v", name, err, c.fails)
-		}
-	}
-}
-
 func TestSplitRulesReasonIsBounded(t *testing.T) {
 	var ps []pathrule.Problem
 	for i := 0; i < 20; i++ {

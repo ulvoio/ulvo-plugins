@@ -594,7 +594,7 @@ capabilities = ["proxy"]
 [proxy]
 software = "nginx"              # shown to the user
 software_version = "1.30.0"
-features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard, ... weights, edge (13.14)
+features = []                   # names of section 13.12: exact, rewrite, answer, response_headers, address, guard, ... weights, edge (13.14), lock (13.15)
 ```
 
 ### 13.1 The container, as it differs from section 2
@@ -692,12 +692,11 @@ reload is allowed only when the listeners or the global limits change.
 | `routes[].allow_plain_http` | bool | the route may be served on port 80 |
 | `routes[].security_headers` | `default`, `strict`, `off` | section 13.8 |
 | `routes[].wake` | bool | reserved; always false |
-| `policy.allowed_sources` | list of CIDR | when not empty, connections from elsewhere are refused |
-| `policy.visitor_address_header` | string | take the visitor's address from this header, only on connections from `allowed_sources` |
-| `policy.client_ca_pem` | string | when set, require a client certificate signed by this CA on 443 |
 | `strip_headers` | list of strings | request header names (lower case) removed from every visitor request (section 13.6) |
 | `edge` | object, optional | `{"visitor_header": "cf-connecting-ip"}`: present when the listener `edge` exists (0.4, section 13.14); `visitor_header` is the one request header, in lower case, that the visitor's address is read from on that listener |
 | `hosts[].edge_peer` | string, optional | an IPv4 address: the host is an edge host, served on the edge listener to a connection whose peer address is exactly this, and to no other. Never set on a wildcard (0.4, section 13.14) |
+| `edge.sources` | list of CIDR, optional | the masked address prefixes, both families, at most 64, that a host marked `proxied` is judged against (feature `lock`, section 13.15) |
+| `hosts[].proxied` | `""` (left out), `lock` or `open` | the host is reached through the provider's proxy: `lock` serves it only to a peer inside `edge.sources`, `open` serves it to everybody and ignores the visitor header (feature `lock`, section 13.15). Never set on an edge host or on a host that has a `to_daemon` route |
 
 Without the feature `weights` (below), the backends of a route are served
 round robin and `weight` is not looked at; a connect that fails goes to the
@@ -798,7 +797,7 @@ One line for every request that matched a route, sent to
 | `client` | the visitor's address, without port |
 | `backend` | the `addr` that served it |
 | `request_id` | the `X-Request-Id` sent to the backend (the proxy's own, never the visitor's) |
-| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved), `rule`, `address`. A proxy sets a reason only when it can tell it for certain; the core drops any other value. `bad_request` is promised only for the 400 of a guarded host (a line with the route's `id`, 13.12); other 400s (an invalid path, a bad `Upgrade`, more than one `Authorization` line, the proxy's own parser) have no line, or may carry it |
+| `reason` | optional: why the request failed, one of `no_backend`, `connect_refused`, `connect_timeout`, `response_timeout`, `backend_closed`, `body_too_large`, `bad_request`, `client_closed`, `refused` (reserved), `rule`, `address`, `origin_lock` (13.15). A proxy sets a reason only when it can tell it for certain; the core drops any other value. `bad_request` is promised only for the 400 of a guarded host (a line with the route's `id`, 13.12); other 400s (an invalid path, a bad `Upgrade`, more than one `Authorization` line, the proxy's own parser) have no line, or may carry it |
 | `user_agent` | optional: the `User-Agent` header, cut at 256 bytes (the only header besides `Referer` that is ever sent) |
 | `referer` | optional: the `Referer` header as `scheme://host` only (scheme `http` or `https`, no path, no query); an origin over 128 bytes, or one with user information, gives none |
 | `upstream_ms` | optional: the backend's time to answer, in milliseconds |
@@ -910,9 +909,8 @@ table of 0.2.
 | `hosts[].guarded` | bool | `guard` | the proxy answers 400 to a path with an ambiguous spelling (`%2f`, `%5c`, `%2e`, `%25`, `%00`, `%3b`, a raw `\` or `;`, an empty or dot segment) before it routes |
 | `routes[].guards` | bool (omitted when false) | `guard` | set by the core on a route whose own rule sets an address rule, a password, a fixed status or redirect, or a rate or `max_requests` on a path other than `/`, and on a route closed because its rule is damaged (see below); on a guarded host the proxy also answers 400 to a path that such a route covers only when case is ignored (below) |
 
-The address checked is the peer of the connection, never a header. A plugin
-refuses a table whose `policy.visitor_address_header` is set while a route
-has `allow`, `deny` or `allow_set`.
+The address checked is the peer of the connection, never a header, except
+where 13.14 and 13.15 say the visitor header is the client.
 
 **Matching.** Before it routes, the proxy cleans the path once, with the one
 algorithm of the shared vectors file `rules15f.json`: it decodes percent
@@ -1265,6 +1263,61 @@ as written, and nothing of it reaches a backend.
    it has a certificate, and also when its route has `allow_plain_http`. Only
    its `plain_only` routes (the ACME path among them) are served there.
 
+### 13.15 The origin lock (feature `lock`)
+
+A provider whose proxy carries the visitors (Cloudflare with a proxied
+record) reaches the server from a known set of addresses. A proxy that
+declares the feature `lock` in `hello` is sent `edge.sources` and
+`hosts[].proxied` in the table (13.5) and serves a host marked `proxied` on
+the listeners `http` and `https` by six rules, in this order. The core sends
+neither to a proxy that did not declare the feature; the wire stays 0.4.
+`edge` is present in the table when the table has an edge peer or a host with
+`proxied`; the listener `edge` exists only with the feature `edge`.
+
+1. **The peer first.** The peer is the socket's address, an IPv4-mapped one
+   (`::ffff:a.b.c.d`) unmapped. It is compared with `edge.sources`, both
+   families, before any header of the request is used.
+2. **A peer inside.** `edge.visitor_header` must occur exactly once, as one
+   line, with one bare address, as 13.14 rule 3 says (no list, no port, no
+   brackets, no zone, no folded line, no spaces, no CIDR, no leading zeros);
+   else 400. That address is the client for everything a client is used for:
+   `X-Forwarded-For` (set, never appended), the request line, the keys of the
+   rate limits, `allow` and `deny`. The scheme stays the listener's: the
+   request on 80 is plain, and `X-Forwarded-Proto` is not taken from it. The
+   header is read before the redirect to HTTPS (a missing one is 400 there
+   too). A route that goes to the daemon and a route of no host (they match
+   every host: the ACME path) keep the socket's peer as the client, as
+   `X-Forwarded-For` and as `Podos-Client`, and read no visitor header.
+3. **A peer outside, `lock`.** 403 with a fixed body, `reason` `origin_lock`
+   in the request line (status 403, counted as answered by the proxy). The
+   answer comes before the redirect to HTTPS, the password, the rules and the
+   limits, on port 80 too. No backend is dialled and no header of the request
+   is read for it.
+4. **A peer outside, `open`.** The host is served as any host is: the client
+   is the peer, and the visitor header is removed.
+5. **A host that is not marked.** Served as before. The Cloudflare headers
+   (the visitor header and every name the core lists in `strip_headers`) are
+   removed on every listener, after rule 2 has read the visitor header.
+6. **No sources.** A `lock` host in a table whose `edge.sources` is empty or
+   absent answers 403 to everybody. The core never sends such a table.
+
+The check is per request, by the connection's peer: an HTTP/2 connection that
+names two hosts is judged for each, and a peer that is outside for one host is
+not outside for an unmarked one.
+
+A proxy refuses the whole table (an `invalid` answer to `apply`, the table in
+force stays) when `edge.sources` has more than 64 entries or an entry that
+does not parse as a prefix, when a `proxied` value is not `lock` or `open`,
+when a host with `proxied` also has an `edge_peer`, when a host with
+`proxied` has a route with `to_daemon` other than `notice` (the core sends the
+routes of a marked host whose certificate is not ready as `to_daemon: "notice"`:
+an outside peer is answered 403 as on any marked host, an inside peer gets the
+notice with the socket's peer as the client, never the visitor header's
+address), or when a host has `proxied` and the
+table has no `edge` section.
+
+The reason `origin_lock` joins the closed list of 13.10.
+
 ## 14. The proxy conformance suite
 
 `sdktest.RunProxyConformance(t, sdktest.ProxyTarget{...})` runs the real
@@ -1554,8 +1607,15 @@ when the tunnel is on): a connection is a tunnel or records, never both.
 Deadline 120 seconds. The answer:
 
 ```json
-{"hosts": [{"host": "app.example.com", "kind": "proxied", "detail": "record made by Podos"}]}
+{"hosts": [{"host": "app.example.com", "kind": "proxied", "detail": "record made by Podos"}],
+ "sources": ["173.245.48.0/20", "2400:cb00::/32"]}
 ```
+
+`sources` is optional: the provider's own address ranges, the ones its proxy
+connects from (section 13.15). At most 64 entries of at most 64 bytes; the
+core cuts a longer list and checks the rest (each a prefix, none too wide,
+none private) and takes the list whole or not at all. Cloudflare's plugin
+sends its ranges when the tunnel is off and none when it is on.
 
 | `kind` | Meaning |
 |---|---|

@@ -356,6 +356,7 @@ func (c confParams) text() string {
     "~^[123]" "";
     "~^rule" rule;
     "~^address" address;
+    "~^origin_lock" origin_lock;
     "~^password_wrong" password_wrong;
     "~^password" password;
     "~^rate" rate;

@@ -40,7 +40,7 @@ var routeJS = hookedRouteJS(routeSrc)
 // The six of round 15f-2 are all declared: the trials N4a, N4b, N4c, N4e and
 // N4f of the design passed on nginx 1.30.8 (docs/design/stage-15-trial).
 var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard,
-	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge}
+	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge, sdk.FeatureLock}
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {

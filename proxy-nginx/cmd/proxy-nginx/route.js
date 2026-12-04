@@ -826,6 +826,30 @@ function visitorAddr(r, name) {
   return ip.length === 4 ? ip.join('.') : val.toLowerCase();
 }
 
+// peerInside: the socket's peer (an IPv4-mapped address unmapped by parseAddr)
+// is in the list of the origin lock (13.15, key " sources", set with the
+// table: a changed list is a push, never a reload). No list: nobody is inside.
+function peerInside(peer) {
+  var s = ngx.shared.hosts.get(' sources');
+  var ip = s ? parseAddr(peer) : null;
+  if (!ip) { return false; }
+  var list = JSON.parse(s);
+  for (var i = 0; i < list.length; i++) { if (inRange(list[i], ip)) { return true; } }
+  return false;
+}
+
+// lockRoute gives the lock's 403 the id of the route the path would take, so
+// that its request line is the route's (the target is read, no header). A
+// target that cannot be cleaned, or no route: no id, an unrouted request.
+function lockRoute(r, v, h) {
+  var ru = requestURI(r), qi = ru.indexOf('?');
+  var cp = cleanPath(qi < 0 ? ru : ru.slice(0, qi));
+  if (cp === null || ru.indexOf('#') >= 0) { return; }
+  var key = cp.length > 1 && cp[cp.length - 1] === '/' ? cp.slice(0, -1) : cp;
+  var f = findRoute(h, key === '/' ? '' : key, v.scheme === 'https');
+  if (f) { v.rid = f.rt.id; }
+}
+
 function run(r, v) {
   var edge = v.edge === '1';
   var peer = r.remoteAddress;
@@ -833,6 +857,22 @@ function run(r, v) {
   if (edge) {
     var eh = hostKey(v.host);
     if (eh === null || edgeAuthority(v).indexOf(':') >= 0 || !ngx.shared.hosts.get(peer + '|' + eh)) { return '421'; }
+  }
+  // The origin lock (13.15) on the public listeners. The host is looked up
+  // first, so that the 421 of a Host that differs from the SNI and the 404 of
+  // an unknown host still come before the 403; the socket's peer is judged
+  // before any header is read. lockIn: a marked host and a peer inside, whose
+  // visitor header is read below.
+  var host = hostKey(v.host);
+  var h;   // undefined: not looked up yet
+  var lockIn = false;
+  if (!edge && host !== null && ngx.shared.hosts.get(' gen')) {
+    h = hostRec(host);
+    var sni = v.scheme !== 'https' || hostKey(String(v.ssl_server_name || '')) === host;
+    if (sni && h && h.rec.p) {
+      lockIn = peerInside(peer);
+      if (!lockIn && h.rec.p === 'l') { v.why = 'origin_lock'; lockRoute(r, v, h); return '403'; }
+    }
   }
   var raw = r.rawHeadersIn;
   if (raw.length > 100) { return '431'; }
@@ -859,17 +899,27 @@ function run(r, v) {
   var rq = qi < 0 ? '' : ru.slice(qi + 1);
   var cp = cleanPath(rp);
   if (cp === null) { return '400'; }
-  var host = hostKey(v.host);
   // The edge listener's request is HTTPS (rule 4): no 308, HSTS as on 443; it has
   // no SNI. Its routes are looked up as on port 80, so that a plain_only route is
   // found (and refused) instead of passed over to a shorter one.
   var https = edge || v.scheme === 'https';
   if (!edge && https && hostKey(String(v.ssl_server_name || '')) !== host) { return '421'; }
-  var h = host === null ? null : hostRec(host);
+  if (h === undefined) { h = host === null ? null : hostRec(host); }
   if (!h) { return '404'; }
   var key = cp.length > 1 && cp[cp.length - 1] === '/' ? cp.slice(0, -1) : cp;
   if (key === '/') { key = ''; }
   var f = findRoute(h, key, edge ? false : https);
+  // A peer inside the lock (13.15 rule 2): the visitor's address is the client,
+  // read before the redirect, the rules and the limits. P2: a route to the
+  // daemon and a route of no host (they match every host) keep the peer.
+  var cli = peer;
+  if (lockIn && f && !f.rt.d && f.k.charAt(0) !== ' ') {
+    v.rid = f.rt.id;
+    var lh = ngx.shared.hosts.get(' edge_header');
+    cli = lh ? visitorAddr(r, lh) : null;
+    if (cli === null) { return '400'; }
+    v.vip = cli;
+  }
   // Port 80: the host's redirect flag sends a request there to HTTPS unless the
   // route is served on port 80 on purpose. A route with a password on a host
   // with TLS never answers its 401 on port 80 (the challenge and the
@@ -883,7 +933,6 @@ function run(r, v) {
   // Rules 2 and 3: only a route of the host with backends (the daemon's, a plain
   // only one and one of every host are 421), then the visitor's address, which is
   // the client from here on (the address rules, the rate, the log, X-Forwarded-For).
-  var cli = peer;
   if (edge && f) {
     if (f.rt.d || f.rt.po || f.k.charAt(0) === ' ') { return '421'; }
     var hn = ngx.shared.hosts.get(' edge_header');

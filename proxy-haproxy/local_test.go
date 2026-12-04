@@ -63,7 +63,6 @@ func (g *lrig) table(auth []sdk.ProxyAuthRecord, routes ...sdk.ProxyRoute) sdk.P
 			BodyIdleTimeoutSeconds: 60, DialTimeoutSeconds: 5, DialAttempts: 3, HTTP2MaxStreams: 32},
 		Hosts:  []sdk.ProxyHost{{Host: "l.test", TLS: "off", Guarded: true, StripBasic: true}},
 		Routes: routes, Auth: auth,
-		Policy:       sdk.ProxyPolicy{AllowedSources: []string{}},
 		StripHeaders: []string{"forwarded", "x-forwarded-for", "x-real-ip"},
 	}
 }

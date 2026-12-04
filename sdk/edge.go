@@ -65,6 +65,9 @@ type EdgeHost struct {
 // EdgeResponse is the answer of edge/converge.
 type EdgeResponse struct {
 	Hosts []EdgeAnswer `json:"hosts"`
+	// Sources are the provider's own address ranges (PROTOCOL.md 13.15): at
+	// most MaxSources entries of at most 64 bytes. The core checks them.
+	Sources []string `json:"sources,omitempty"`
 }
 
 // EdgeAnswer is the state of one host.
