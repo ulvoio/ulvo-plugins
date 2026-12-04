@@ -204,6 +204,12 @@ func (p *plugin) syncRecords(ctx context.Context, zones []zone, hosts []hostClas
 			}
 		}
 		for _, h := range candidates[z.ID] {
+			if h.keep {
+				if err := p.settleKeep(ctx, z, h, byName[h.host], addr); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := p.settleHost(ctx, z, h, byName[h.host], addr); err != nil {
 				return err
 			}
@@ -257,6 +263,38 @@ func (p *plugin) settleHost(ctx context.Context, z zone, h *hostClass, rs []dnsR
 	return nil
 }
 
+// settleKeep is settleHost for a host whose TLS mode is not auto (the
+// request's keep): it makes nothing and deletes nothing. A record of ours is
+// moved when the address changed, as for any record of ours, and the answer
+// follows its field; in every other case (no record, a record that is not
+// ours, an NS record) the host is outside and nothing is changed. A failed
+// move leaves the record where it is and still answers for it.
+func (p *plugin) settleKeep(ctx context.Context, z zone, h *hostClass, rs []dnsRecord, addr string) error {
+	var ours *dnsRecord
+	for i := range rs {
+		if p.oursA(rs[i]) {
+			ours = &rs[i]
+			break
+		}
+	}
+	if ours == nil {
+		h.answer = answer(sdk.EdgeKindOutside, "no record made by Podos exists for this name, and none is made while its tls is not auto", "")
+		return nil
+	}
+	if ours.Content != addr {
+		if err := p.api.moveRecord(ctx, z.ID, ours.ID, addr, p.recordMarkFor(addr)); err != nil {
+			switch {
+			case forbidden(err):
+				p.denyDNS = true
+			case !isAPIError(err), isStatus(err, 429):
+				return err
+			}
+		}
+	}
+	h.answer = answer(proxiedKind(ours.Proxied), detailOurs, "")
+	return nil
+}
+
 // recordFault turns a failed write into the host's answer. An error that is
 // not an answer of the API, or a 429, ends the converge (it is retried).
 func (p *plugin) recordFault(h *hostClass, err error) error {
@@ -293,7 +331,7 @@ func (p *plugin) checkZoneModes(ctx context.Context, zones []zone, hosts []hostC
 	for _, z := range zones {
 		var mine []*hostClass
 		for i := range hosts {
-			if h := &hosts[i]; h.zone != nil && h.zone.ID == z.ID && h.answer.Kind == sdk.EdgeKindProxied {
+			if h := &hosts[i]; h.zone != nil && h.zone.ID == z.ID && !h.keep && h.answer.Kind == sdk.EdgeKindProxied {
 				mine = append(mine, h)
 			}
 		}

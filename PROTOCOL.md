@@ -1600,8 +1600,10 @@ map)`, called from the action before it returns; the last call wins.
 instance makes the provider hold exactly these and nothing else Podos made
 for this server id and connection. The core sends only hosts that its project
 uses this connection for and is allowed to (the core's own rules), never the
-server's own name, the registry's or a host whose TLS mode is not `auto`. A
-host may be a wildcard `*.name` when the connection has the point `dns` and
+server's own name or the registry's. A host whose TLS mode is not `auto` is
+sent with `"keep": true` (optional; absent is false; the protocol stays 0.4):
+the instance makes nothing for it and never deletes a record of its own that
+exists for it (see "A host with `keep`" below). A host may be a wildcard `*.name` when the connection has the point `dns` and
 the tunnel is off. `address` is the connection's public IPv4 address (empty
 when the tunnel is on): a connection is a tunnel or records, never both.
 Deadline 120 seconds. The answer:
@@ -1653,6 +1655,17 @@ token lists every record of that exact name:
   tunnel").
 - A host that left the request: our A record is deleted (comment and type A;
   the content is not asked).
+- A host with `keep`: never a record, route or CNAME is made for it. A record
+  of ours for the name (the three marks) is not deleted; its content and
+  comment follow the request's address as for any record of ours, and the
+  answer, `proxied` or `direct`, follows its field. In every other case (no
+  record, a record that is not ours, an NS record, no zone of the token) the
+  answer is `outside` and nothing is changed. A failure while handling it
+  never deletes. It costs no call beyond the one list per zone, and no read of
+  the zone's SSL mode. With the tunnel on a `keep` host is not carried: it is
+  treated as a host that left (its route and CNAME go) and answered
+  `outside`. The core stores a row for a `keep` host only for `proxied` or
+  `direct`.
 - When the plugin MAKES the record for a name that Cloudflare's free
   certificate does not cover (two or more levels under the zone, or a
   wildcard below the first level such as `*.a.example.com`), it makes it

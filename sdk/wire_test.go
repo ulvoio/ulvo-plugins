@@ -33,6 +33,10 @@ func TestEdgeWireNames(t *testing.T) {
 	if string(b) != `{"server_id":"s","hosts":[{"host":"h","project":"p","environment":"e"}]}` {
 		t.Fatal(string(b))
 	}
+	b = mustJSON(t, sdk.EdgeRequest{ServerID: "s", Hosts: []sdk.EdgeHost{{Host: "h", Project: "p", Environment: "e", Keep: true}}})
+	if string(b) != `{"server_id":"s","hosts":[{"host":"h","project":"p","environment":"e","keep":true}]}` {
+		t.Fatal(string(b))
+	}
 	b = mustJSON(t, sdk.ActionLine{Done: true, Set: map[string]string{"tunnel_id": "t"}})
 	if string(b) != `{"done":true,"set":{"tunnel_id":"t"}}` {
 		t.Fatal(string(b))

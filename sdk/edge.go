@@ -60,6 +60,10 @@ type EdgeHost struct {
 	Host        string `json:"host"`
 	Project     string `json:"project"`
 	Environment string `json:"environment"`
+	// Keep marks a host whose TLS mode is not `auto`: the provider never makes
+	// anything for it, and never deletes a record of its own that exists for
+	// it (PROTOCOL.md 18.4). Optional and additive: protocol stays 0.4.
+	Keep bool `json:"keep,omitempty"`
 }
 
 // EdgeResponse is the answer of edge/converge.

@@ -27,6 +27,9 @@ type hostClass struct {
 	zone   *zone
 	answer sdk.EdgeAnswer
 	done   bool // answered already: outside or refused
+	// keep is a host whose TLS mode is not auto (EdgeHost.Keep): nothing is
+	// made for it and a record of ours that exists is never deleted.
+	keep bool
 	// fresh is set when this call made something for the host, so the
 	// answer is pending until the next call has seen it.
 	fresh bool
@@ -107,7 +110,20 @@ func (p *plugin) tokenZones(ctx context.Context, needFresh bool) ([]zone, error)
 func (p *plugin) ConvergeEdge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// With the tunnel on a keep host gets nothing: it is not in the request,
+	// so its route and CNAME go as for any host that left, and it is answered
+	// outside. With the tunnel off keep hosts are settled by convergeRecords.
+	var kept []sdk.EdgeHost
+	if p.tunnelOn {
+		r, kept = withoutKeep(r)
+	}
 	res, err := p.converge(ctx, r)
+	if err == nil {
+		for _, h := range kept {
+			res.Hosts = append(res.Hosts, sdk.EdgeAnswer{Host: lower(strings.TrimSpace(h.Host)), Kind: sdk.EdgeKindOutside,
+				Detail: "this domain's tls is not auto: the tunnel carries only auto domains"})
+		}
+	}
 	if err == nil && !p.tunnelOn {
 		res.Sources = p.ips.sources()
 	}
@@ -122,13 +138,28 @@ func (p *plugin) ConvergeEdge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeR
 	return res, nil
 }
 
+// withoutKeep splits the hosts to keep from the request.
+func withoutKeep(r sdk.EdgeRequest) (sdk.EdgeRequest, []sdk.EdgeHost) {
+	var kept []sdk.EdgeHost
+	hosts := make([]sdk.EdgeHost, 0, len(r.Hosts))
+	for _, h := range r.Hosts {
+		if h.Keep {
+			kept = append(kept, h)
+		} else {
+			hosts = append(hosts, h)
+		}
+	}
+	r.Hosts = hosts
+	return r, kept
+}
+
 func (p *plugin) converge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeResponse, error) {
 	if r.ServerID != "" && r.ServerID != p.serverID {
 		return sdk.EdgeResponse{}, sdk.Errorf(sdk.CodeInvalid, "the request is for another server id")
 	}
 	hosts := make([]hostClass, len(r.Hosts))
 	for i, h := range r.Hosts {
-		hosts[i].host = lower(strings.TrimSpace(h.Host))
+		hosts[i].host, hosts[i].keep = lower(strings.TrimSpace(h.Host)), h.Keep
 	}
 	if !p.tunnelOn {
 		return p.convergeRecords(ctx, r, hosts)
