@@ -14,7 +14,7 @@ import (
 // VectorsSHA256 is the SHA-256 of testdata/rules15f.json (the same file, byte
 // for byte, in the core and in the plugins repository, and the same constant).
 // A test in each repository holds the file to it.
-const VectorsSHA256 = "9fe690a5b258deafe5e69d986a15032080eff2755d4110a54f4e126fe6d891bc"
+const VectorsSHA256 = "42e24dabc1f882e1be8b805e97e9e22c98c83517713a1893d744069c3f3b6f32"
 
 // VectorsVersion is the version of the vectors file's format.
 const VectorsVersion = 3
