@@ -1,8 +1,8 @@
-# podos-plugins
+# ulvo-plugins
 
-Plugins for [Podos](https://github.com/podos-org/podos), and the Go SDK to
+Plugins for [Ulvo](https://github.com/ulvoio/ulvo), and the Go SDK to
 write them. A plugin is a separate program, shipped as an OCI image, that
-Podos runs as a container and talks to over two Unix sockets with HTTP and
+Ulvo runs as a container and talks to over two Unix sockets with HTTP and
 JSON. The contract is in [PROTOCOL.md](PROTOCOL.md).
 
 **The protocol is unstable until 1.0.** Any version may break the previous
@@ -12,8 +12,8 @@ one. Plugins and SDK are versioned together for now.
 
 - `sdk/` - the Go SDK (standard library only): protocol types, a client for
   the plugin API, and a runtime (`sdk.Run`) that serves the hooks.
-- `sdk/sdktest/` - a fake Podos core and the conformance suite, so you can
-  build and test a plugin without a Podos server.
+- `sdk/sdktest/` - a fake Ulvo core and the conformance suite, so you can
+  build and test a plugin without an Ulvo server.
 - `template/` - a small working plugin to copy.
 - `proxy-nginx/` - the proxy plugin built on the official nginx image (the
   stable line), the default proxy.
@@ -26,23 +26,23 @@ one. Plugins and SDK are versioned together for now.
   answered 400 by its own parser, with no reason; a chunked body is not limited
   exactly (`body_limit_413`).
 - `index.json` - the official plugin index (format 1, no plugins yet).
-- `PROTOCOL.md` - a copy of the protocol; the source is in the Podos project.
+- `PROTOCOL.md` - a copy of the protocol; the source is in the Ulvo project.
 
 ## Start a plugin from the template
 
 1. Copy `template/` to a new directory.
-2. Rename the plugin: the `name` in `podos-plugin.toml`, `pluginName` in
-   `main.go`. The name must match `[a-z][a-z0-9-]{1,30}` and must not be a
-   Podos command or reserved word (see PROTOCOL.md, section 9).
-3. Make it a module that uses the SDK. `go get github.com/podos-org/podos-plugins`
+2. Rename the plugin: the `name` in `ulvo-plugin.toml`, `pluginName` in
+   `main.go`. The name must match `[a-z][a-z0-9-]{1,30}` and must not be an
+   Ulvo command or reserved word (see PROTOCOL.md, section 9).
+3. Make it a module that uses the SDK. `go get github.com/ulvoio/ulvo-plugins`
    cannot work before the first release tag exists. Until then point the
    module at a local checkout of this repository:
 
    ```text
    go mod init example.com/my-plugin
    go mod edit -go=1.26.0     # not newer than the Dockerfile's Go image (1.26.11)
-   go mod edit -require=github.com/podos-org/podos-plugins@v0.0.0 \
-               -replace=github.com/podos-org/podos-plugins=/path/to/podos-plugins
+   go mod edit -require=github.com/ulvoio/ulvo-plugins@v0.0.0 \
+               -replace=github.com/ulvoio/ulvo-plugins=/path/to/ulvo-plugins
    go mod tidy
    ```
 

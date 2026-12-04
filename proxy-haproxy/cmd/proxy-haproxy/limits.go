@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-2: password, rate, requests in flight, cookie flags and request

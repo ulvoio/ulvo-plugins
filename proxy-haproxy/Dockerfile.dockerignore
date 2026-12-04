@@ -5,4 +5,4 @@
 !internal
 !proxy-haproxy/cmd
 !proxy-haproxy/licenses
-!proxy-haproxy/podos-plugin.toml
+!proxy-haproxy/ulvo-plugin.toml

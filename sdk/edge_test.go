@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 func edgeCore(t *testing.T, cfg map[string]any) *sdktest.Core {
@@ -56,7 +56,7 @@ func TestEdgeKindsProxiedAndDirectAndAddress(t *testing.T) {
 	core := edgeCore(t, nil)
 	fake := sdktest.NewFakeEdge(map[string]sdk.EdgeAnswer{
 		"a.example.com": {Kind: sdk.EdgeKindProxied, Error: "the zone's SSL/TLS mode is Flexible"},
-		"b.example.com": {Kind: sdk.EdgeKindDirect, Detail: "record not made by Podos"},
+		"b.example.com": {Kind: sdk.EdgeKindDirect, Detail: "record not made by Ulvo"},
 	})
 	core.StartReady(fake.Plugin("t-edge", "0.1.0"))
 	res, err := core.EdgeConverge(t.Context(), sdk.EdgeRequest{ServerID: "s1", Address: "192.0.2.10", Hosts: []sdk.EdgeHost{

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // state is what the dictionaries of the running nginx hold: zone -> key -> value.

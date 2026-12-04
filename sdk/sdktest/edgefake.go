@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // FakeEdge is an sdk.EdgeProvider that answers from a map, for a test that

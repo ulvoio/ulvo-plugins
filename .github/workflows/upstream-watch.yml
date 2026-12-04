@@ -135,7 +135,7 @@ jobs:
           git add "${PROXY}/UPSTREAM" "${PROXY}/Dockerfile"
           git commit -m "${PROXY}: follow upstream ${VERSION} (${DIGEST})"
           git push origin "${branch}"
-          body="Upstream moved: ${OLD_VERSION} to ${VERSION}, official image digest ${DIGEST}. Changes UPSTREAM and the FROM line of the Dockerfile only. The checks below (check, proxy-image with publish=false) build the image, scan it and run the conformance and hardening tests against the real proxy. Merge only when they are green; the merge to main publishes the image (proxy-image.yml), and the digest then goes into a Podos release."
+          body="Upstream moved: ${OLD_VERSION} to ${VERSION}, official image digest ${DIGEST}. Changes UPSTREAM and the FROM line of the Dockerfile only. The checks below (check, proxy-image with publish=false) build the image, scan it and run the conformance and hardening tests against the real proxy. Merge only when they are green; the merge to main publishes the image (proxy-image.yml), and the digest then goes into an Ulvo release."
           gh pr create --base main --head "${branch}" \
             --title "${PROXY}: follow upstream ${VERSION}" --body "${body}"
           gh workflow run check.yml --ref "${branch}"

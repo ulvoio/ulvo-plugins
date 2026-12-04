@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 func TestSocketIsPrivateAndNothingElseIsLeftBehind(t *testing.T) {

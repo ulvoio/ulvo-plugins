@@ -22,12 +22,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
-	pluginName    = "proxy-haproxy" // equals podos-plugin.toml
+	pluginName    = "proxy-haproxy" // equals ulvo-plugin.toml
 	pluginVersion = "0.1.0"
 )
 
@@ -46,8 +46,8 @@ func main() {
 	if err := adapter.NoCoreDumps(); err != nil {
 		fmt.Fprintln(os.Stderr, "plugin: cannot set RLIMIT_CORE to 0:", err)
 	}
-	dir := env("PODOS_PROXY_DIR", "/run/podos-proxy")
-	p, err := newProxy(dir, env("PODOS_PROXY_BIN", "/usr/local/sbin/haproxy"))
+	dir := env("ULVO_PROXY_DIR", "/run/ulvo-proxy")
+	p, err := newProxy(dir, env("ULVO_PROXY_BIN", "/usr/local/sbin/haproxy"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "plugin:", err)
 		os.Exit(1)

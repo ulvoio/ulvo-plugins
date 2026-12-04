@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // --- the Meter keeps the table before the last one for one more apply (item 2)

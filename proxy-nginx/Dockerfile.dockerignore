@@ -4,4 +4,4 @@
 !sdk
 !internal
 !proxy-nginx/cmd
-!proxy-nginx/podos-plugin.toml
+!proxy-nginx/ulvo-plugin.toml

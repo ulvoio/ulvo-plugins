@@ -13,13 +13,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // callTimeout bounds a hook call whose context has no earlier deadline.
 const callTimeout = 30 * time.Second
 
-// Hook calls send the Podos-Request-Id that sdk.WithRequestID put into the
+// Hook calls send the Ulvo-Request-Id that sdk.WithRequestID put into the
 // context; without one every call gets a fresh "test-N".
 
 // RawResponse is an unparsed answer of a hook.

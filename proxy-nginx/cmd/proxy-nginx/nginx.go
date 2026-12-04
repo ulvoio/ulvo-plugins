@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/h1"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/h1"
 )
 
 // nginx is the child process and the way to reach its control socket.

@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The rule fields of protocol 0.3 (per-path rules of the proxy) live in map
@@ -19,7 +19,7 @@ import (
 // byte by pct (rule F14): the line then holds letters, digits, '%' and the
 // delimiters ';' ',' '=' '/' of the record format only, never a blank, a quote,
 // a newline or a '#'. The configuration decodes with url_dec, the Lua script
-// (podosLua) with its own unpct.
+// (ulvoLua) with its own unpct.
 //
 // Records, by map (the map names are in conf.go):
 //
@@ -28,7 +28,7 @@ import (
 //	hdr   ,ND,ND,;ITEMS       the default headers the rule names (plain, lower case); items "s|a|rNAME[=VALUE]" joined by ","
 //	addr  ALLOWSET;ALLOW;DENY ranges "HEXADDR/BITS" joined by ","; the address is 8 (IPv4) or 32 (IPv6) hex digits
 
-// features is what the hello declares; podos-plugin.toml's [proxy] features
+// features is what the hello declares; ulvo-plugin.toml's [proxy] features
 // lists the same names (a test compares them). Round 15f-2: the trials H5 to H8
 // (docs/design/stage-15-trial/trial15f2-hap.md) all passed, so all six are
 // declared.

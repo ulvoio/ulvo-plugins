@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-1, fix round: the Lua script of the configuration (lua.go) on the
 // REAL HAProxy. A small frontend takes a record and a peer from request
-// headers and runs the very actions the frontends run (podos_gate,
-// podos_answer), so the records, the peers and the memory are the real ones;
-// a debug action (podos_mem, here only) reports the state's memory.
+// headers and runs the very actions the frontends run (ulvo_gate,
+// ulvo_answer), so the records, the peers and the memory are the real ones;
+// a debug action (ulvo_mem, here only) reports the state's memory.
 //
 //	TestLuaMemoryAtTheCaps    M3: records of a table at the caps, every one asked
 //	                          over several rounds, inside tune.lua.maxmem, with
@@ -35,7 +35,7 @@ import (
 //	TestLuaRangesAgainstGo    L: random ranges and peers against pathrule
 
 const luaDebug = `
-core.register_action("podos_mem", { "http-req" }, function(txn)
+core.register_action("ulvo_mem", { "http-req" }, function(txn)
   local before = collectgarbage("count")
   collectgarbage("collect")
   txn:set_var("txn.memres", string.format("%.0f %.0f", before, collectgarbage("count")))
@@ -69,7 +69,7 @@ func startLuaRig(t *testing.T, maxmem int, lua string) *luaRig {
 	bin := proxyBin(t)
 	port := freePort(t)
 	dir := t.TempDir()
-	luaFile := filepath.Join(dir, "podos.lua")
+	luaFile := filepath.Join(dir, "ulvo.lua")
 	if err := os.WriteFile(luaFile, []byte(lua+luaDebug), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -85,12 +85,12 @@ func startLuaRig(t *testing.T, maxmem int, lua string) *luaRig {
 	r(`http-request set-var(txn.pr) req.fhdr(x-peer) if { req.fhdr(x-peer) -m found }`)
 	r(`http-request set-var(txn.an) req.fhdr(x-an) if { req.fhdr(x-an) -m found }`)
 	r(`http-request set-var(txn.hd) req.fhdr(x-hd) if { req.fhdr(x-hd) -m found }`)
-	r(`http-request lua.podos_mem if { path /mem }`)
+	r(`http-request lua.ulvo_mem if { path /mem }`)
 	r(`http-request return status 200 content-type text/plain lf-string "%[var(txn.memres)]" if { path /mem }`)
 	// the lines of conf.go, in their order
-	r(`http-request lua.podos_gate if { var(txn.ac) -m found }`)
+	r(`http-request lua.ulvo_gate if { var(txn.ac) -m found }`)
 	r(ret(503, "service unavailable", `if { var(txn.ac) -m found } !{ var(txn.ok) -m found }`))
-	r(`http-request lua.podos_answer if { var(txn.an) -m found }`)
+	r(`http-request lua.ulvo_answer if { var(txn.an) -m found }`)
 	r(ret(503, "service unavailable", `if { var(txn.an) -m found }`))
 	r(`http-request return status 200 content-type text/plain string "ok\n"`)
 	cfg := filepath.Join(dir, "h.cfg")
@@ -282,10 +282,10 @@ func (c capRecord) headers() map[string]string {
 func TestLuaMemoryAtTheCaps(t *testing.T) {
 	recs := recordsAtTheCaps(t)
 	maxmem := luaMaxMemMiB
-	if v, err := strconv.Atoi(os.Getenv("PODOS_TEST_LUA_MAXMEM")); err == nil { // a probe by hand: the smallest memory that still holds
+	if v, err := strconv.Atoi(os.Getenv("ULVO_TEST_LUA_MAXMEM")); err == nil { // a probe by hand: the smallest memory that still holds
 		maxmem = v
 	}
-	rig := startLuaRig(t, maxmem, podosLua)
+	rig := startLuaRig(t, maxmem, ulvoLua)
 	rnd := rand.New(rand.NewSource(1))
 	peak, live := 0, 0
 	for round := 0; round < 4; round++ {
@@ -317,7 +317,7 @@ func TestLuaMemoryAtTheCaps(t *testing.T) {
 // no address, a missing record and an address record in a table at the caps
 // with the memory at its smallest). A refusal never turns into a pass.
 func TestLuaFailsClosed(t *testing.T) {
-	rig := startLuaRig(t, luaMaxMemMiB, podosLua)
+	rig := startLuaRig(t, luaMaxMemMiB, ulvoLua)
 	good := "1;7F000000/8;"
 	deny := "0;;7F000000/8"
 	peer := map[string]string{"X-Peer": "7F000001"}
@@ -363,7 +363,7 @@ func TestLuaFailsClosed(t *testing.T) {
 // Each case is a record of one allow and one deny list and a peer; the answer
 // (200 or 403) is pathrule.Allowed's.
 func TestLuaRangesAgainstGo(t *testing.T) {
-	rig := startLuaRig(t, luaMaxMemMiB, podosLua)
+	rig := startLuaRig(t, luaMaxMemMiB, ulvoLua)
 	rnd := rand.New(rand.NewSource(20260630))
 	addr := func(v6 bool) netip.Addr {
 		if v6 {
@@ -458,7 +458,7 @@ func TestLuaRangesAgainstGo(t *testing.T) {
 // more than a cache holds; the memory after a full collection stays far below
 // tune.lua.maxmem, and nothing answers 503.
 func TestLuaCachesStayInTheirBound(t *testing.T) {
-	rig := startLuaRig(t, luaMaxMemMiB, podosLua)
+	rig := startLuaRig(t, luaMaxMemMiB, ulvoLua)
 	rnd := rand.New(rand.NewSource(7))
 	v4 := func(bits int) string {
 		a := netip.AddrFrom4([4]byte{byte(11 + rnd.Intn(100)), byte(rnd.Intn(256)), byte(rnd.Intn(256)), byte(rnd.Intn(256))})

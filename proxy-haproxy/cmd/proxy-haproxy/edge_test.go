@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func edgeTable() sdk.ProxyTable {
@@ -149,7 +149,7 @@ func TestEdgeParseRefusals(t *testing.T) {
 		"header with a colon": func(tb *sdk.ProxyTable) { tb.Edge.VisitorHeader = "cf:ip" },
 		"header empty":        func(tb *sdk.ProxyTable) { tb.Edge.VisitorHeader = "" },
 		"header of the proxy": func(tb *sdk.ProxyTable) { tb.Edge.VisitorHeader = "x-forwarded-for" },
-		"header podos-":       func(tb *sdk.ProxyTable) { tb.Edge.VisitorHeader = "podos-client" },
+		"header ulvo-":        func(tb *sdk.ProxyTable) { tb.Edge.VisitorHeader = "ulvo-client" },
 	} {
 		tb := edgeTable()
 		tweak(&tb)

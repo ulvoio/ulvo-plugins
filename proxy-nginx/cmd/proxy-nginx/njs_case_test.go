@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
 )
 
 // foldBytes of route.js is held to pathrule.Fold on the bytes of the vectors,

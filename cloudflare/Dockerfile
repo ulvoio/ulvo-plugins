@@ -1,4 +1,4 @@
-# Build context: the root of podos-plugins.
+# Build context: the root of ulvo-plugins.
 #   buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=cloudflare \
 #     --opt filename=Dockerfile --output type=oci,dest=cloudflare.oci.tar
 # Both base images are pinned by digest; cloudflare/UPSTREAM names the
@@ -24,6 +24,6 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=upstream /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 COPY cloudflare/licenses/ /usr/share/licenses/
 COPY --from=build /out/cloudflare /usr/local/bin/cloudflare
-COPY cloudflare/podos-plugin.toml /podos-plugin.toml
+COPY cloudflare/ulvo-plugin.toml /ulvo-plugin.toml
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/cloudflare"]

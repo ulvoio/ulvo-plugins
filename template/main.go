@@ -1,20 +1,20 @@
-// Command template is a minimal Podos plugin. It implements the "dns"
+// Command template is a minimal Ulvo plugin. It implements the "dns"
 // extension point against an in-memory fake provider, so it runs anywhere.
 //
 // To start your own plugin: copy this directory, replace provider.go's fake
 // with calls to your real provider's API, rename the plugin in main.go,
-// podos-plugin.toml and main_test.go, and keep main_test.go green.
+// ulvo-plugin.toml and main_test.go, and keep main_test.go green.
 package main
 
 import (
 	"context"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
-	pluginName    = "example-dns" // must equal name in podos-plugin.toml
-	pluginVersion = "0.1.0"       // must equal version in podos-plugin.toml
+	pluginName    = "example-dns" // must equal name in ulvo-plugin.toml
+	pluginVersion = "0.1.0"       // must equal version in ulvo-plugin.toml
 )
 
 func main() {
@@ -40,7 +40,7 @@ func newPlugin(prov *provider) sdk.Plugin {
 			return sdk.ClientFrom(ctx).SetStatus(ctx, sdk.StateOK, "using the in-memory fake provider")
 		},
 
-		// Actions of podos-plugin.toml: `podos example-dns check`.
+		// Actions of ulvo-plugin.toml: `ulvo example-dns check`.
 		Actions: map[string]sdk.Action{"check": d.check},
 	}
 }

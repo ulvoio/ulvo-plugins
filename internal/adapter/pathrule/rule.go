@@ -1,4 +1,4 @@
-// Package pathrule is the one definition of how Podos matches a request path
+// Package pathrule is the one definition of how Ulvo matches a request path
 // against the rules of a route, and of what a rule may hold. The core, the
 // path tester and both proxy plugins call it (the plugins hold a copy of
 // these files, byte for byte, and the shared test vectors in testdata keep
@@ -112,7 +112,7 @@ const (
 var Timeouts = []int{5, 15, 60, 300, 3600}
 
 // ClosedResponseHeaders lists, in lower case, the response header names a rule
-// may not set, add or remove. Any name that starts with "podos-" is refused
+// may not set, add or remove. Any name that starts with "ulvo-" is refused
 // as well (a prefix rule, see [ClosedHeader]).
 var ClosedResponseHeaders = []string{
 	"connection", "content-length", "host", "keep-alive", "proxy-authenticate",
@@ -128,6 +128,6 @@ var Features = []string{"exact", "rewrite", "answer", "response_headers", "addre
 
 // Prefixes that no rule or domain entry may use.
 const (
-	ReservedPrefix = "/.podos-"
+	ReservedPrefix = "/.ulvo-"
 	ACMEPrefix     = "/.well-known/acme-challenge"
 )

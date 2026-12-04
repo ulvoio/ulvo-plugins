@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
@@ -37,7 +37,7 @@ type hostClass struct {
 
 // tunnelMark is the comment of the tunnel's CNAME records (14a). The records
 // of the tunnel-off mode carry recordMark and recordMarkFor instead.
-func (p *plugin) tunnelMark() string { return "podos:" + p.serverID }
+func (p *plugin) tunnelMark() string { return "ulvo:" + p.serverID }
 
 func (p *plugin) recordTarget() string { return p.tunnelID + targetSuffix }
 
@@ -348,7 +348,7 @@ func (p *plugin) syncZones(ctx context.Context, zones []zone, hosts []hostClass)
 				return err
 			}
 			if len(recs) > 0 {
-				h.answer, h.done = answer(sdk.EdgeKindOutside, "a DNS record of that name exists that Podos did not make; it is left alone", ""), true
+				h.answer, h.done = answer(sdk.EdgeKindOutside, "a DNS record of that name exists that Ulvo did not make; it is left alone", ""), true
 				delete(want, h.host)
 			}
 		}
@@ -441,7 +441,7 @@ func (p *plugin) syncZones(ctx context.Context, zones []zone, hosts []hostClass)
 				case forbidden(err):
 					h.answer, h.done = answer(sdk.EdgeKindRefused, "", "the token lacks the permission "+permDNS+" for this zone"), true
 				case isCode(err, 81053) || isCode(err, 81057) || isCode(err, 81058):
-					h.answer, h.done = answer(sdk.EdgeKindOutside, "a DNS record of that name exists that Podos did not make; it is left alone", ""), true
+					h.answer, h.done = answer(sdk.EdgeKindOutside, "a DNS record of that name exists that Ulvo did not make; it is left alone", ""), true
 				case !isAPIError(err), isStatus(err, 429):
 					return err
 				default:

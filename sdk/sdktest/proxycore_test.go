@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 type stubProxy struct {

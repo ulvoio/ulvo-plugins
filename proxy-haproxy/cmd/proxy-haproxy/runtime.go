@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
 )
 
 // rtClient talks to HAProxy's runtime socket. Rule H1/S2: ONE command per

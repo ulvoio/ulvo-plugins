@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The conformance group "rules2" (round 15f-2, PROTOCOL.md 13.13 and 14,

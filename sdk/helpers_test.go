@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 var allPoints = []string{sdk.ExtDNS, sdk.ExtCertificates, sdk.ExtIngressPolicy, sdk.ExtFirewallSources}

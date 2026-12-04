@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // reapEvery is the tick that looks at the master's children. A worker that
@@ -118,22 +118,22 @@ func (p *proxy) authRecordsRefused(t sdk.ProxyTable) []sdk.ProxyRefusedRoute {
 }
 
 // failAuthRound says whether the write of the records of this push fails:
-// true once for each flag file in a test build (go build -tags podostest, see
+// true once for each flag file in a test build (go build -tags ulvotest, see
 // testhooks_on.go), always false in a product build.
 func (p *proxy) failAuthRound() bool { return testFailAuthNext(p.dir) }
 
 // markCounts are the fixed markers route.js writes on nginx's stderr, counted
 // as they pass; no text of a line is kept.
 type markCounts struct {
-	scriptFailures atomic.Int64 // "podos-js-fail <step>"
-	filterFailures atomic.Int64 // "podos-js-fail hdr": answers whose Set-Cookie lines were all removed
-	cookieRemoved  atomic.Int64 // "podos-cookie-removed <n>": lines that could not be read
+	scriptFailures atomic.Int64 // "ulvo-js-fail <step>"
+	filterFailures atomic.Int64 // "ulvo-js-fail hdr": answers whose Set-Cookie lines were all removed
+	cookieRemoved  atomic.Int64 // "ulvo-cookie-removed <n>": lines that could not be read
 }
 
 var (
-	failMark    = []byte("podos-js-fail ")
-	failHdrMark = []byte("podos-js-fail hdr")
-	cookieMark  = []byte("podos-cookie-removed ")
+	failMark    = []byte("ulvo-js-fail ")
+	failHdrMark = []byte("ulvo-js-fail hdr")
+	cookieMark  = []byte("ulvo-cookie-removed ")
 	exitedMark  = []byte(" exited on signal ")
 )
 

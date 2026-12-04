@@ -3,7 +3,7 @@ package main
 import (
 	"strings"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // reasonOf says why a request failed, in the closed words of sdk.Reasons, from

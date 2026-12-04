@@ -3,7 +3,7 @@ package sdktest
 import (
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Cases of the fixes of round 14c: a marked host whose certificate is not
@@ -71,8 +71,8 @@ func caseLockNotice(t *testing.T, f *pfx) {
 				continue
 			}
 			last := d[len(d)-1]
-			if v := last.Header.Get("Podos-Client"); v != lockIn {
-				t.Errorf("notice host on %s: Podos-Client %q, want the peer %s", c.what, v, lockIn)
+			if v := last.Header.Get("Ulvo-Client"); v != lockIn {
+				t.Errorf("notice host on %s: Ulvo-Client %q, want the peer %s", c.what, v, lockIn)
 			}
 			if v := last.Header.Get("X-Forwarded-For"); v != lockIn {
 				t.Errorf("notice host on %s: X-Forwarded-For %q, want the peer %s", c.what, v, lockIn)

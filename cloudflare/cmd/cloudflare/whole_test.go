@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
 )
 
 // TestWholePlugin runs the plugin as the core would: hello, connect, a
@@ -20,15 +20,15 @@ func TestWholePlugin(t *testing.T) {
 	// points somewhere else (R7: the comment alone is not a mark).
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "taken.example.com", Content: "192.0.2.7"})
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "CNAME", Name: "trap.example.com", Content: "someone-else.cfargotunnel.com",
-		Proxied: true, Comment: "podos:" + testServerID})
-	otherTunnel := e.fake.AddTunnel("acct1", "podos-"+otherServer+"-default")
+		Proxied: true, Comment: "ulvo:" + testServerID})
+	otherTunnel := e.fake.AddTunnel("acct1", "ulvo-"+otherServer+"-default")
 	e.fake.AddRecord("other.org", fakecf.Record{Type: "CNAME", Name: "old.other.org", Content: otherTunnel.ID + ".cfargotunnel.com",
-		Proxied: true, Comment: "podos:" + otherServer})
+		Proxied: true, Comment: "ulvo:" + otherServer})
 	foreign := func() []fakecf.Record {
 		var out []fakecf.Record
 		for _, z := range []string{"example.com", "other.org"} {
 			for _, r := range e.fake.Records(z) {
-				if r.Comment != "podos:"+testServerID || r.Name == "trap.example.com" {
+				if r.Comment != "ulvo:"+testServerID || r.Name == "trap.example.com" {
 					out = append(out, r)
 				}
 			}
@@ -46,7 +46,7 @@ func TestWholePlugin(t *testing.T) {
 	tunnels := e.fake.Tunnels()
 	var mine fakecf.Tunnel
 	for _, tn := range tunnels {
-		if tn.Name == "podos-"+testServerID+"-project-shop" {
+		if tn.Name == "ulvo-"+testServerID+"-project-shop" {
 			mine = tn
 		}
 	}
@@ -56,7 +56,7 @@ func TestWholePlugin(t *testing.T) {
 	if set["tunnel_id"] != mine.ID || set["account_id"] != "acct1" || set["zones"] != "example.com,other.org" {
 		t.Fatalf("set: %v", set)
 	}
-	if !strings.Contains(strings.Join(lines, "\n"), "leftover tunnel of another server id: podos-"+otherServer) ||
+	if !strings.Contains(strings.Join(lines, "\n"), "leftover tunnel of another server id: ulvo-"+otherServer) ||
 		!strings.Contains(strings.Join(lines, "\n"), "leftover record of another server id: old.other.org") {
 		t.Fatalf("leftovers are not listed: %v", lines)
 	}
@@ -102,7 +102,7 @@ func TestWholePlugin(t *testing.T) {
 			app = &r
 		}
 	}
-	if app == nil || app.Type != "CNAME" || !app.Proxied || app.Content != mine.ID+".cfargotunnel.com" || app.Comment != "podos:"+testServerID {
+	if app == nil || app.Type != "CNAME" || !app.Proxied || app.Content != mine.ID+".cfargotunnel.com" || app.Comment != "ulvo:"+testServerID {
 		t.Fatalf("the record of app: %+v", app)
 	}
 	wantIngress := []map[string]any{{"hostname": "app.example.com", "service": "http://" + edgeTarget}, {"service": "http_status:404"}}

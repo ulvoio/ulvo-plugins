@@ -6,8 +6,8 @@ package proxyhaproxy_test
 // run it (uid 101, no capability, no_new_privs, read-only root, an own network
 // namespace, the listeners handed over by listeners.sock), against the fake
 // core of sdktest. Run by demo.sh on a server; it needs root, crun, curl and
-// openssl. Environment: PODOS_BUNDLE (an unpacked bundle of the image),
-// PODOS_NETNS (a network namespace whose address HOSTIP is on the host side
+// openssl. Environment: ULVO_BUNDLE (an unpacked bundle of the image),
+// ULVO_NETNS (a network namespace whose address HOSTIP is on the host side
 // of a veth).
 
 import (
@@ -25,8 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 type echo struct {
@@ -47,7 +47,7 @@ func newEcho(t *testing.T, ip, name string) *echo {
 		e.last = r.Header.Clone()
 		e.mu.Unlock()
 		fmt.Fprintf(w, "%s\n", e.name)
-		for _, k := range []string{"Podos-Route", "Podos-Client", "Podos-Scheme", "Podos-Request-Id", "X-Forwarded-For", "X-Request-Id"} {
+		for _, k := range []string{"Ulvo-Route", "Ulvo-Client", "Ulvo-Scheme", "Ulvo-Request-Id", "X-Forwarded-For", "X-Request-Id"} {
 			if v := r.Header.Get(k); v != "" {
 				fmt.Fprintf(w, "%s: %s\n", k, v)
 			}
@@ -72,9 +72,9 @@ func show(t *testing.T, what string, name string, args ...string) string {
 }
 
 func TestContainerDemo(t *testing.T) {
-	bundle, netns, hostip := os.Getenv("PODOS_BUNDLE"), os.Getenv("PODOS_NETNS"), os.Getenv("HOSTIP")
+	bundle, netns, hostip := os.Getenv("ULVO_BUNDLE"), os.Getenv("ULVO_NETNS"), os.Getenv("HOSTIP")
 	if bundle == "" || netns == "" || hostip == "" {
-		t.Skip("PODOS_BUNDLE, PODOS_NETNS and HOSTIP are not set")
+		t.Skip("ULVO_BUNDLE, ULVO_NETNS and HOSTIP are not set")
 	}
 	core := sdktest.NewCore(t, sdktest.Options{Manifest: sdktest.Manifest{Name: "proxy-haproxy", Version: "0.1.0",
 		Protocols: []string{"0.3"}, ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"}}})
@@ -92,7 +92,7 @@ func TestContainerDemo(t *testing.T) {
 	pr["terminal"] = false
 	pr["user"] = map[string]any{"uid": 101, "gid": 101}
 	pr["args"] = []string{"/usr/local/bin/proxy-haproxy"}
-	pr["env"] = []string{"PATH=/usr/local/bin", "PODOS_PLUGIN_DIR=/run/podos-plugin", "PODOS_PROXY_DIR=/run/podos-proxy"}
+	pr["env"] = []string{"PATH=/usr/local/bin", "ULVO_PLUGIN_DIR=/run/ulvo-plugin", "ULVO_PROXY_DIR=/run/ulvo-proxy"}
 	pr["noNewPrivileges"] = true
 	caps := map[string]any{}
 	for _, k := range []string{"bounding", "effective", "inheritable", "permitted", "ambient"} {
@@ -113,8 +113,8 @@ func TestContainerDemo(t *testing.T) {
 	mounts := cfg["mounts"].([]any)
 	mounts = append(mounts,
 		map[string]any{"destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": []string{"nosuid", "nodev", "size=16m", "mode=1777"}},
-		map[string]any{"destination": "/run/podos-proxy", "type": "tmpfs", "source": "tmpfs", "options": []string{"nosuid", "nodev", "noexec", "size=32m", "mode=0700", "uid=101", "gid=101"}},
-		map[string]any{"destination": "/run/podos-plugin", "type": "bind", "source": dir, "options": []string{"rbind", "rw", "nosuid", "nodev"}})
+		map[string]any{"destination": "/run/ulvo-proxy", "type": "tmpfs", "source": "tmpfs", "options": []string{"nosuid", "nodev", "noexec", "size=32m", "mode=0700", "uid=101", "gid=101"}},
+		map[string]any{"destination": "/run/ulvo-plugin", "type": "bind", "source": dir, "options": []string{"rbind", "rw", "nosuid", "nodev"}})
 	cfg["mounts"] = mounts
 	raw, _ = json.Marshal(cfg)
 	_ = os.WriteFile(filepath.Join(bundle, "config.json"), raw, 0o600)
@@ -233,8 +233,8 @@ func TestContainerDemo(t *testing.T) {
 	}
 	// to_daemon
 	t.Log("\n--- d.test (to_daemon \"server\"), the visitor sent X-Request-Id: evil:\n" + curl("d.test", "-H", "X-Request-Id: evil"))
-	t.Log("\n--- a forged Podos-Client to d.test:\n" + curl("d.test", "-H", "Podos-Client: 6.6.6.6"))
-	t.Log("\n--- a forged Podos-Client to b.test:\n" + curl("b.test", "-H", "Podos-Client: 6.6.6.6"))
+	t.Log("\n--- a forged Ulvo-Client to d.test:\n" + curl("d.test", "-H", "Ulvo-Client: 6.6.6.6"))
+	t.Log("\n--- a forged Ulvo-Client to b.test:\n" + curl("b.test", "-H", "Ulvo-Client: 6.6.6.6"))
 	time.Sleep(2500 * time.Millisecond)
 	for _, l := range core.ProxyLines("rb") {
 		t.Logf("request line: %+v", l)

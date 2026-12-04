@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Tiers of the two limits nginx cannot take from a variable: the route's
@@ -54,8 +54,8 @@ var headerName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 var ours = map[string]bool{
 	"host": true, "x-forwarded-for": true, "x-forwarded-proto": true, "x-forwarded-host": true,
 	"x-request-id": true, "upgrade": true, "connection": true,
-	"podos-route": true, "podos-client": true, "podos-scheme": true, "podos-request-id": true,
-	"podos-via": true, "podos-access": true,
+	"ulvo-route": true, "ulvo-client": true, "ulvo-scheme": true, "ulvo-request-id": true,
+	"ulvo-via": true, "ulvo-access": true,
 }
 
 // listenSpec is one handed-over socket as nginx must name it in `listen`.
@@ -99,7 +99,7 @@ func confFor(dir, module string, ls []listenSpec, t sdk.ProxyTable) (confParams,
 			slots[i] = true
 			continue
 		}
-		if !ours[n] && !strings.HasPrefix(n, "podos-") && !slices.Contains(strip, n) {
+		if !ours[n] && !strings.HasPrefix(n, "ulvo-") && !slices.Contains(strip, n) {
 			strip = append(strip, n)
 		}
 	}
@@ -162,12 +162,12 @@ func (c confParams) proxyCommon() string {
     proxy_set_header X-Request-Id $request_id;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $conn_up;
-    proxy_set_header Podos-Route $dkey;
-    proxy_set_header Podos-Client $pd_client;
-    proxy_set_header Podos-Scheme $pd_scheme;
-    proxy_set_header Podos-Request-Id $pd_rid;
-    proxy_set_header Podos-Via $pdv_via;
-    proxy_set_header Podos-Access $pdv_access;
+    proxy_set_header Ulvo-Route $dkey;
+    proxy_set_header Ulvo-Client $pd_client;
+    proxy_set_header Ulvo-Scheme $pd_scheme;
+    proxy_set_header Ulvo-Request-Id $pd_rid;
+    proxy_set_header Ulvo-Via $pdv_via;
+    proxy_set_header Ulvo-Access $pdv_access;
 `)
 	// The closed list of request headers a rule may change: one line each, in
 	// every location, whatever the rules are (a rule only supplies values).
@@ -204,24 +204,24 @@ const ngxDefaultHeaders = `    add_header Strict-Transport-Security $o_hsts alwa
     add_header Permissions-Policy $o_perm always;
 `
 
-const errorPages = `    error_page 400 /.podos-act/400;
-    error_page 413 /.podos-act/413;
-    error_page 414 /.podos-act/414;
-    error_page 431 /.podos-act/431;
-    error_page 500 /.podos-act/500;
-    error_page 503 /.podos-act/503;
+const errorPages = `    error_page 400 /.ulvo-act/400;
+    error_page 413 /.ulvo-act/413;
+    error_page 414 /.ulvo-act/414;
+    error_page 431 /.ulvo-act/431;
+    error_page 500 /.ulvo-act/500;
+    error_page 503 /.ulvo-act/503;
 `
 
-const errorPagesDial = `    error_page 502 /.podos-act/502;
-    error_page 504 /.podos-act/504;
+const errorPagesDial = `    error_page 502 /.ulvo-act/502;
+    error_page 504 /.ulvo-act/504;
 `
 
 const front = `
-    if ($bad_upgrade) { rewrite ^ /.podos-act/400 last; }
+    if ($bad_upgrade) { rewrite ^ /.ulvo-act/400 last; }
     set $x $decide;
-    if ($act = "") { rewrite ^ /.podos-act/503 last; }
-    if ($act = proxy) { rewrite ^ /.podos-tier/$tier last; }
-    rewrite ^ /.podos-act/$act last;
+    if ($act = "") { rewrite ^ /.ulvo-act/503 last; }
+    if ($act = proxy) { rewrite ^ /.ulvo-tier/$tier last; }
+    rewrite ^ /.ulvo-act/$act last;
 `
 
 // actions are the answers that need no backend.
@@ -325,7 +325,7 @@ func (c confParams) text() string {
 	w("  js_var $vip;\n")
 	// $pdv_via and $pdv_access (round 14d): set by route.js for the one request
 	// of the console route (13.16), empty everywhere else. nginx sends no header
-	// whose value is empty, so Podos-Via and Podos-Access are never sent to the
+	// whose value is empty, so Ulvo-Via and Ulvo-Access are never sent to the
 	// daemon on another listener or route.
 	w("  js_var $pdv_via;\n  js_var $pdv_access;\n")
 	w("  map \"$server_addr:$server_port\" $edge { default 0;%s }\n", c.edgeKey())
@@ -382,8 +382,8 @@ func (c confParams) text() string {
 	// the reason, the small fields, and the path LAST of the text, so that a
 	// cut loses only its end. $dec stays last: it only has to run in the log
 	// phase.
-	w(`  log_format podos escape=json '{"id":"$rid","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"b":"$upstream_addr","n":"$pd_reason","t":$msec,"m":"$pd_method","h":"$pd_host","c":"$client","r":"$request_id","u":"$upstream_response_time","ua":"$pd_ua","rf":"$pd_rf","p":"$pd_path","z":"$dec"}';
-  access_log syslog:server=unix:%s/log.sock,nohostname,tag=p podos;
+	w(`  log_format ulvo escape=json '{"id":"$rid","s":$status,"d":$request_time,"i":$request_length,"o":$bytes_sent,"b":"$upstream_addr","n":"$pd_reason","t":$msec,"m":"$pd_method","h":"$pd_host","c":"$client","r":"$request_id","u":"$upstream_response_time","ua":"$pd_ua","rf":"$pd_rf","p":"$pd_path","z":"$dec"}';
+  access_log syslog:server=unix:%s/log.sock,nohostname,tag=p ulvo;
 `, c.Dir)
 	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
 	// stub_status only here: this server listens on a Unix socket, never on a port.
@@ -432,20 +432,20 @@ func (c confParams) locations() string {
 	// Every location of ours is internal: a visitor's direct request for one of
 	// them is nginx's own 404 and never reaches an answer (or a route's rule).
 	for _, a := range actions {
-		tw("    location = /.podos-act/%s { internal; return %d \"%s\\n\"; }\n", a.name, a.code, a.text)
+		tw("    location = /.ulvo-act/%s { internal; return %d \"%s\\n\"; }\n", a.name, a.code, a.text)
 	}
 	// The 403 of an address rule has the fixed text of 13.12, as 401 and 429
 	// have theirs: no newline.
-	tw("    location = /.podos-act/403 { internal; return 403 \"403 Forbidden\"; }\n")
-	tw("    location = /.podos-act/308 { internal; return 308 https://$host$request_uri; }\n")
+	tw("    location = /.ulvo-act/403 { internal; return 403 \"403 Forbidden\"; }\n")
+	tw("    location = /.ulvo-act/308 { internal; return 308 https://$host$request_uri; }\n")
 	// Round 15f-2: the refusals of the password, the rate and the requests in
 	// flight. 401 and 429 are never cached; the realm is checked by pattern.
-	tw("    location = /.podos-act/401 { internal; add_header WWW-Authenticate 'Basic realm=\"$realm\", charset=\"UTF-8\"' always; add_header Cache-Control no-store always; return 401 \"401 Unauthorized\"; }\n")
-	tw("    location = /.podos-act/429 { internal; add_header Retry-After $retry always; add_header Cache-Control no-store always; return 429 \"429 Too Many Requests\"; }\n")
-	tw("    location = /.podos-act/busy { internal; return 503 \"service busy\"; }\n")
-	tw("    location = /.podos-act/rule {\n      internal;\n%s      js_content d.answer;\n    }\n", ngxDefaultHeaders)
+	tw("    location = /.ulvo-act/401 { internal; add_header WWW-Authenticate 'Basic realm=\"$realm\", charset=\"UTF-8\"' always; add_header Cache-Control no-store always; return 401 \"401 Unauthorized\"; }\n")
+	tw("    location = /.ulvo-act/429 { internal; add_header Retry-After $retry always; add_header Cache-Control no-store always; return 429 \"429 Too Many Requests\"; }\n")
+	tw("    location = /.ulvo-act/busy { internal; return 503 \"service busy\"; }\n")
+	tw("    location = /.ulvo-act/rule {\n      internal;\n%s      js_content d.answer;\n    }\n", ngxDefaultHeaders)
 	// The reserved prefixes belong to us whole: a path under them that is no action is never a route.
-	tw("    location ^~ /.podos-act/ { internal; return 404; }\n    location ^~ /.podos-tier/ { internal; return 404; }\n")
+	tw("    location ^~ /.ulvo-act/ { internal; return 404; }\n    location ^~ /.ulvo-tier/ { internal; return 404; }\n")
 	// The decision is made in this location only: an error_page redirect of a
 	// refused request goes to an exact location above and never routes.
 	tw("    location / {%s    }\n", front)
@@ -463,7 +463,7 @@ func (c confParams) locations() string {
 			tw("      proxy_pass http://$b%d$up_uri;\n    }\n", k)
 		}
 		for bi, bs := range bodyTiers {
-			tw("    location = /.podos-tier/%d_%d {\n      internal;\n      if ($act != proxy) { return 404 \"unknown host\\n\"; }\n      client_max_body_size %d;\n      proxy_read_timeout %ds;\n      js_header_filter d.hdr;\n      set $x $inc;\n      if ($act = busy) { rewrite ^ /.podos-act/busy last; }\n%s%s", bi, ti, bs, ts, common, errorPages)
+			tw("    location = /.ulvo-tier/%d_%d {\n      internal;\n      if ($act != proxy) { return 404 \"unknown host\\n\"; }\n      client_max_body_size %d;\n      proxy_read_timeout %ds;\n      js_header_filter d.hdr;\n      set $x $inc;\n      if ($act = busy) { rewrite ^ /.ulvo-act/busy last; }\n%s%s", bi, ti, bs, ts, common, errorPages)
 			if att > 1 {
 				tw("      error_page 502 504 = @n%d_1;\n", ti)
 			} else {

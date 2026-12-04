@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The tests run the plugin and a fake core as processes of one pid namespace,

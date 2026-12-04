@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The 15f-2 fields are all omitempty: a table that uses none of them has the

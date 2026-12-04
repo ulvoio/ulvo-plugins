@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
 )
 
 const (

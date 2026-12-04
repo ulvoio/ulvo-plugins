@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // fakeRuntime is a runtime socket that knows servers with open sessions: it

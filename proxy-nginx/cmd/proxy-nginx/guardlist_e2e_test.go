@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-3, L5: the guard list of one host at the caps (256 guards of 1,024

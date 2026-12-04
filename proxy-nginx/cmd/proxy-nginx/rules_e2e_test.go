@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The requests of the shared vectors file that come on port 80, run against
@@ -35,8 +35,8 @@ import (
 
 func nginxPaths(t *testing.T) (bin, module string) {
 	t.Helper()
-	bin = env("PODOS_PROXY_BIN", "/usr/sbin/nginx")
-	module = env("PODOS_PROXY_JS_MODULE", "/usr/lib/nginx/modules/ngx_http_js_module.so")
+	bin = env("ULVO_PROXY_BIN", "/usr/sbin/nginx")
+	module = env("ULVO_PROXY_JS_MODULE", "/usr/lib/nginx/modules/ngx_http_js_module.so")
 	for _, p := range []string{bin, module} {
 		if _, err := os.Stat(p); err != nil {
 			t.Skipf("no %s", p)
@@ -162,7 +162,7 @@ func newRig(t *testing.T, tbl sdk.ProxyTable, backends map[string]*testBackend) 
 	}
 	cp.RoutesZone = rigZone
 	text := cp.text()
-	if lvl := os.Getenv("PODOS_TEST_NGINX_LOG"); lvl != "" { // a level for debugging a test
+	if lvl := os.Getenv("ULVO_TEST_NGINX_LOG"); lvl != "" { // a level for debugging a test
 		text = strings.Replace(text, "error_log stderr warn;", "error_log stderr "+lvl+";", 1)
 	}
 	if err := writeAtomic(filepath.Join(dir, "nginx.conf"), text); err != nil {
@@ -538,7 +538,7 @@ func TestInternalLocationsAreNotReachable(t *testing.T) {
 	rt := sdk.ProxyRoute{ID: "r", Host: "shop.test", Path: "", AllowPlainHTTP: true,
 		Backends: []sdk.ProxyBackend{{Addr: strings.TrimPrefix(bk.srv.URL, "http://"), Weight: 1}}}
 	r := newRig(t, testTable([]sdk.ProxyHost{{Host: "shop.test", TLS: "off"}}, []sdk.ProxyRoute{rt}), map[string]*testBackend{"a": bk})
-	for _, p := range []string{"/.podos-act/rule", "/.podos-act/400", "/.podos-act/503", "/.podos-act/308", "/.podos-tier/0_0", "/.podos-act/rule?x=1"} {
+	for _, p := range []string{"/.ulvo-act/rule", "/.ulvo-act/400", "/.ulvo-act/503", "/.ulvo-act/308", "/.ulvo-tier/0_0", "/.ulvo-act/rule?x=1"} {
 		if rp := r.do("GET", p, "shop.test", "127.0.0.1", nil, 0); rp.status != 404 {
 			t.Errorf("%s answered %d, want 404", p, rp.status)
 		}

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The cases of the edge listener (protocol 0.4, PROTOCOL.md 13.14 and 14).
@@ -247,7 +247,7 @@ func caseEdge421Routes(t *testing.T, f *pfx) {
 		if st := e.get(edgePeer1, edgeHost, "/_s/", visitorLine); st != 200 || f.daemon.count() != 1 {
 			t.Errorf("server route with the feature %q: status %d, the daemon got %d requests", sdk.FeatureConsole, st, f.daemon.count())
 		} else if via := f.daemon.last().Header.Get(consoleViaHdr); via != sdk.ViaEdge {
-			t.Errorf("server route with the feature %q: Podos-Via %q, want %q", sdk.FeatureConsole, via, sdk.ViaEdge)
+			t.Errorf("server route with the feature %q: Ulvo-Via %q, want %q", sdk.FeatureConsole, via, sdk.ViaEdge)
 		}
 	} else {
 		e.refused("server route without the feature "+sdk.FeatureConsole, edgePeer1, edgeGet(edgeHost, "/_s/", visitorLine), 421, e.app)
@@ -336,7 +336,7 @@ func caseEdgeUnmapped(t *testing.T, f *pfx) {
 }
 
 // caseEdgeAddress: the address read is the client in X-Forwarded-For and in
-// the request line. Podos-Client is not observable here: it goes only to the
+// the request line. Ulvo-Client is not observable here: it goes only to the
 // daemon backend, and the edge listener serves no to_daemon route (rule 2).
 func caseEdgeAddress(t *testing.T, f *pfx) {
 	e := edgeSetup(t, f, nil)
@@ -355,7 +355,7 @@ func caseEdgeAddress(t *testing.T, f *pfx) {
 		}
 	}
 	for k := range h {
-		if strings.HasPrefix(strings.ToLower(k), "podos-") {
+		if strings.HasPrefix(strings.ToLower(k), "ulvo-") {
 			t.Errorf("the backend got the header %s", k)
 		}
 	}
@@ -401,10 +401,10 @@ func caseEdgeHTTPS(t *testing.T, f *pfx) {
 	if got := parseRaw(raw).Header.Get("Strict-Transport-Security"); got == "" {
 		t.Errorf("no Strict-Transport-Security on the edge listener for a host with hsts, as on 443")
 	}
-	// Podos-Scheme goes only to the daemon backend, which the edge never
-	// reaches: a service gets no Podos-* header.
+	// Ulvo-Scheme goes only to the daemon backend, which the edge never
+	// reaches: a service gets no Ulvo-* header.
 	for k := range h {
-		if strings.HasPrefix(strings.ToLower(k), "podos-") {
+		if strings.HasPrefix(strings.ToLower(k), "ulvo-") {
 			t.Errorf("the backend got the header %s", k)
 		}
 	}
@@ -514,7 +514,7 @@ func caseEdgeParser(t *testing.T, f *pfx) {
 		s.WriteString("Connection: close\r\n\r\n")
 		return s.String()
 	}
-	for _, n := range []string{"Podos-Anything", "PODOS-ROUTE", "podos-client", "Podos-Request-Id"} {
+	for _, n := range []string{"Ulvo-Anything", "ULVO-ROUTE", "ulvo-client", "Ulvo-Request-Id"} {
 		e.refused("header "+n, edgePeer1, req("GET", "/", n+": x"), 400, b)
 	}
 	// R6: the edge refuses what the public listeners refuse, no more and no

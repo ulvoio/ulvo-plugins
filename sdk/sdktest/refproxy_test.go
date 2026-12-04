@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // refProxy is a tiny proxy in Go (net/http/httputil) that implements the
@@ -331,7 +331,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				out.Header.Del("Authorization")
 			}
 			for k := range out.Header {
-				if strings.Contains(k, "_") || strings.HasPrefix(strings.ToLower(k), "podos-") {
+				if strings.Contains(k, "_") || strings.HasPrefix(strings.ToLower(k), "ulvo-") {
 					delete(out.Header, k)
 				}
 			}
@@ -343,7 +343,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 				out.Header.Set(sdk.HeaderRoute, info.route.ToDaemon)
 				out.Header.Set(sdk.HeaderClient, info.client)
 				out.Header.Set(sdk.HeaderScheme, map[bool]string{true: "https", false: "http"}[info.secure])
-				out.Header.Set("Podos-Request-Id", info.rid)
+				out.Header.Set("Ulvo-Request-Id", info.rid)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -399,7 +399,7 @@ func (p *refProxy) handler(secure bool) http.Handler {
 			return
 		}
 		for k := range r.Header {
-			if strings.HasPrefix(strings.ToLower(k), "podos-") {
+			if strings.HasPrefix(strings.ToLower(k), "ulvo-") {
 				http.Error(w, "bad request", http.StatusBadRequest)
 				return
 			}

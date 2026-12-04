@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // ProxyTarget describes the proxy plugin under test. The plugin brings its
@@ -26,7 +26,7 @@ type ProxyTarget struct {
 	// extension point "proxy" and the capability "proxy".
 	Manifest Manifest
 	// Start starts the REAL plugin (its adapter and the proxy it controls)
-	// with PODOS_PLUGIN_DIR set to dir, the directory of the fake core, and
+	// with ULVO_PLUGIN_DIR set to dir, the directory of the fake core, and
 	// returns without waiting for it. The returned function stops the plugin
 	// and everything it started; the suite calls it when the case ends. A
 	// plugin runs in a fresh process for every case.

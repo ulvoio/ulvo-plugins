@@ -1,8 +1,8 @@
-//go:build !podostest
+//go:build !ulvotest
 
 package main
 
-// The test build (go build -tags podostest) has hooks for the conformance
+// The test build (go build -tags ulvotest) has hooks for the conformance
 // cases that need a failure on demand (testhooks_on.go). A product build has
 // none of them: these are the empty stubs.
 

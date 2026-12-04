@@ -119,7 +119,7 @@ func (p Plugin) validate() error {
 		return fmt.Errorf("sdk: plugin name %q must match [a-z][a-z0-9-]{1,30}", p.Name)
 	}
 	if reservedNames[p.Name] {
-		return fmt.Errorf("sdk: plugin name %q is a Podos command or a reserved word", p.Name)
+		return fmt.Errorf("sdk: plugin name %q is an Ulvo command or a reserved word", p.Name)
 	}
 	if !semverPattern.MatchString(p.Version) {
 		return fmt.Errorf("sdk: plugin version %q is not a semantic version", p.Version)

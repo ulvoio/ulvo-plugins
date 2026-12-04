@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 const (

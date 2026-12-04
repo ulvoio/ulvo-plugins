@@ -77,7 +77,7 @@ func TestRuleCheckRefusesEachBadKey(t *testing.T) {
 		{"redirect query keeps path by default", Rule{Redirect: &Redirect{To: "/x?a=1"}}, "redirect.keep_path"},
 		{"redirect query keep true", Rule{Redirect: &Redirect{To: "/x?a=1", KeepPath: &yes}}, "redirect.keep_path"},
 		{"header closed", Rule{ResponseHeaders: &Headers{Set: map[string]string{"Set-Cookie": "a=b"}}}, "response_headers.set"},
-		{"header podos", Rule{ResponseHeaders: &Headers{Remove: []string{"Podos-X"}}}, "response_headers.remove"},
+		{"header ulvo", Rule{ResponseHeaders: &Headers{Remove: []string{"Ulvo-X"}}}, "response_headers.remove"},
 		{"header twice", Rule{ResponseHeaders: &Headers{Set: map[string]string{"X-A": "1"}, Add: map[string]string{"x-a": "2"}}}, "response_headers.add"},
 		{"header value", Rule{ResponseHeaders: &Headers{Add: map[string]string{"X-A": "a\r\nb"}}}, "response_headers.add"},
 		{"header count", Rule{ResponseHeaders: &Headers{Set: manyNames}}, "response_headers"},
@@ -162,12 +162,12 @@ func TestClosedHeaderIsTheListPlusThePrefix(t *testing.T) {
 			t.Errorf("%s", n)
 		}
 	}
-	for _, n := range []string{"Podos-X", "podos-", "PODOS-Route"} {
+	for _, n := range []string{"Ulvo-X", "ulvo-", "ULVO-Route"} {
 		if !ClosedHeader(n) {
 			t.Errorf("%s", n)
 		}
 	}
-	for _, n := range []string{"Podos", "Podosx-A", "X-Podos-A", "Server", "X-Frame-Options", "Content-Type"} {
+	for _, n := range []string{"Ulvo", "Ulvox-A", "X-Ulvo-A", "Server", "X-Frame-Options", "Content-Type"} {
 		if ClosedHeader(n) {
 			t.Errorf("%s is closed", n)
 		}

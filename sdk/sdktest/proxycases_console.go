@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The group "console" (round 14d, PROTOCOL.md 13.16): the one daemon route the
@@ -23,8 +23,8 @@ const (
 	consoleReg     = "registry-edge.example.com"
 	consoleToken   = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJhdWQiOlsiYSJdfQ.c2lnbmF0dXJl-_x"
 	consoleAssert  = "Cf-Access-Jwt-Assertion"
-	consoleViaHdr  = "Podos-Via"
-	consoleAccHdr  = "Podos-Access"
+	consoleViaHdr  = "Ulvo-Via"
+	consoleAccHdr  = "Ulvo-Access"
 	consoleVisitor = "203.0.113.9"
 )
 
@@ -93,15 +93,15 @@ func caseConsoleServes(t *testing.T, f *pfx) {
 	}
 	s := f.daemon.last()
 	h := s.Header
-	if h.Get("Podos-Route") != "server" || h.Get("Podos-Client") != consoleVisitor || h.Get("Podos-Scheme") != "https" || h.Get("Podos-Request-Id") == "" {
-		t.Errorf("the four headers: Podos-Route=%q Podos-Client=%q Podos-Scheme=%q Podos-Request-Id=%q",
-			h.Get("Podos-Route"), h.Get("Podos-Client"), h.Get("Podos-Scheme"), h.Get("Podos-Request-Id"))
+	if h.Get("Ulvo-Route") != "server" || h.Get("Ulvo-Client") != consoleVisitor || h.Get("Ulvo-Scheme") != "https" || h.Get("Ulvo-Request-Id") == "" {
+		t.Errorf("the four headers: Ulvo-Route=%q Ulvo-Client=%q Ulvo-Scheme=%q Ulvo-Request-Id=%q",
+			h.Get("Ulvo-Route"), h.Get("Ulvo-Client"), h.Get("Ulvo-Scheme"), h.Get("Ulvo-Request-Id"))
 	}
 	if len(h[consoleViaHdr]) != 1 || h.Get(consoleViaHdr) != sdk.ViaEdge {
-		t.Errorf("Podos-Via: %q, want one line %q", h[consoleViaHdr], sdk.ViaEdge)
+		t.Errorf("Ulvo-Via: %q, want one line %q", h[consoleViaHdr], sdk.ViaEdge)
 	}
 	if len(h[consoleAccHdr]) != 1 || h.Get(consoleAccHdr) != consoleToken {
-		t.Errorf("Podos-Access: %q, want the token once", h[consoleAccHdr])
+		t.Errorf("Ulvo-Access: %q, want the token once", h[consoleAccHdr])
 	}
 	for _, n := range []string{consoleAssert, "Cf-Connecting-Ip", "Cf-Ray"} {
 		if h.Get(n) != "" {
@@ -123,10 +123,10 @@ func caseConsoleNoToken(t *testing.T, f *pfx) {
 	}
 	h := f.daemon.last().Header
 	if h.Get(consoleViaHdr) != sdk.ViaEdge {
-		t.Errorf("Podos-Via without a token: %q", h[consoleViaHdr])
+		t.Errorf("Ulvo-Via without a token: %q", h[consoleViaHdr])
 	}
 	if h[consoleAccHdr] != nil {
-		t.Errorf("Podos-Access is sent without a token: %q", h[consoleAccHdr])
+		t.Errorf("Ulvo-Access is sent without a token: %q", h[consoleAccHdr])
 	}
 	// A line that is no token (not the characters of a JWT) is not handed on.
 	if st := e.get(edgePeer1, consoleHost, "/", consoleVisitorLine, consoleAssert+": not a token"); st != 200 {
@@ -158,25 +158,25 @@ func caseConsolePublic(t *testing.T, f *pfx) {
 		t.Fatalf("443: status %d, daemon got %d", a.StatusCode, f.daemon.count())
 	}
 	if h := f.daemon.last().Header; h[consoleViaHdr] != nil || h[consoleAccHdr] != nil || h.Get(consoleAssert) != "" {
-		t.Errorf("443: the daemon got Podos-Via %q, Podos-Access %q, assertion %q", h[consoleViaHdr], h[consoleAccHdr], h.Get(consoleAssert))
+		t.Errorf("443: the daemon got Ulvo-Via %q, Ulvo-Access %q, assertion %q", h[consoleViaHdr], h[consoleAccHdr], h.Get(consoleAssert))
 	}
 	before := f.daemon.count()
 	f.get("http", consoleHost, "/y", hdr(consoleAssert, consoleToken))
 	if f.daemon.count() > before {
 		h := f.daemon.last().Header
 		if h[consoleViaHdr] != nil || h[consoleAccHdr] != nil || h.Get(consoleAssert) != "" {
-			t.Errorf("80: the daemon got Podos-Via %q, Podos-Access %q, assertion %q", h[consoleViaHdr], h[consoleAccHdr], h.Get(consoleAssert))
+			t.Errorf("80: the daemon got Ulvo-Via %q, Ulvo-Access %q, assertion %q", h[consoleViaHdr], h[consoleAccHdr], h.Get(consoleAssert))
 		}
 	}
 	if a := f.get("https", consoleReg, "/", hdr(consoleAssert, consoleToken)); a.StatusCode != 200 {
 		t.Fatalf("registry host on 443: status %d", a.StatusCode)
 	}
-	if h := f.daemon.last().Header; h[consoleViaHdr] != nil || h[consoleAccHdr] != nil || h.Get("Podos-Route") != "registry" {
-		t.Errorf("registry route on 443: Podos-Via %q, Podos-Access %q, Podos-Route %q", h[consoleViaHdr], h[consoleAccHdr], h.Get("Podos-Route"))
+	if h := f.daemon.last().Header; h[consoleViaHdr] != nil || h[consoleAccHdr] != nil || h.Get("Ulvo-Route") != "registry" {
+		t.Errorf("registry route on 443: Ulvo-Via %q, Ulvo-Access %q, Ulvo-Route %q", h[consoleViaHdr], h[consoleAccHdr], h.Get("Ulvo-Route"))
 	}
 	f.get("https", consoleUnmark, "/", hdr(consoleAssert, consoleToken))
-	if h := f.daemon.last().Header; h[consoleViaHdr] != nil || h[consoleAccHdr] != nil || h.Get("Podos-Route") != "server" {
-		t.Errorf("an unmarked server host: Podos-Via %q, Podos-Access %q, Podos-Route %q", h[consoleViaHdr], h[consoleAccHdr], h.Get("Podos-Route"))
+	if h := f.daemon.last().Header; h[consoleViaHdr] != nil || h[consoleAccHdr] != nil || h.Get("Ulvo-Route") != "server" {
+		t.Errorf("an unmarked server host: Ulvo-Via %q, Ulvo-Access %q, Ulvo-Route %q", h[consoleViaHdr], h[consoleAccHdr], h.Get("Ulvo-Route"))
 	}
 }
 
@@ -193,7 +193,7 @@ func caseConsoleTwoLines(t *testing.T, f *pfx) {
 
 func caseConsoleClientHeaders(t *testing.T, f *pfx) {
 	e := consoleSetup(t, f)
-	for _, l := range []string{"Podos-Via: edge", "podos-via: x", "Podos-Access: " + consoleToken, "PODOS-ACCESS: x"} {
+	for _, l := range []string{"Ulvo-Via: edge", "ulvo-via: x", "Ulvo-Access: " + consoleToken, "ULVO-ACCESS: x"} {
 		e.refused("edge "+l, edgePeer1, edgeGet(consoleHost, "/", consoleVisitorLine, l), 400, e.app)
 		for _, tls := range []bool{false, true} {
 			st, _ := f.raw(tls, consoleHost, edgeGet(consoleHost, "/", l))
@@ -203,7 +203,7 @@ func caseConsoleClientHeaders(t *testing.T, f *pfx) {
 		}
 	}
 	if n := f.daemon.count(); n != 0 {
-		t.Errorf("the daemon got %d requests with a client's Podos header", n)
+		t.Errorf("the daemon got %d requests with a client's Ulvo header", n)
 	}
 }
 
@@ -246,6 +246,6 @@ func caseConsoleWebSocket(t *testing.T, f *pfx) {
 	}
 	h := f.daemon.last().Header
 	if h.Get(consoleViaHdr) != sdk.ViaEdge || h.Get(consoleAccHdr) != consoleToken || !strings.EqualFold(h.Get("Upgrade"), "websocket") {
-		t.Errorf("the upgrade reached the daemon with Podos-Via %q, Podos-Access %q, Upgrade %q", h[consoleViaHdr], h[consoleAccHdr], h.Get("Upgrade"))
+		t.Errorf("the upgrade reached the daemon with Ulvo-Via %q, Ulvo-Access %q, Upgrade %q", h[consoleViaHdr], h[consoleAccHdr], h.Get("Upgrade"))
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"os"
 	"runtime/debug"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func main() {

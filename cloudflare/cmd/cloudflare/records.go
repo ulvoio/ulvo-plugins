@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The tunnel-off mode (14b, notes M2 to M5 and the review's Q1 and Q2): the
@@ -21,8 +21,8 @@ const (
 	maxComment   = 100 // Cloudflare's limit for a record's comment
 	maxScopeText = 40  // longest connection id that goes into a comment as it is
 
-	detailOurs   = "record made by Podos"
-	detailNotOur = "record not made by Podos"
+	detailOurs   = "record made by Ulvo"
+	detailNotOur = "record not made by Ulvo"
 )
 
 // commentScope is the connection id as it goes into comments. A short id is
@@ -38,8 +38,8 @@ func commentScope(id string) string {
 }
 
 // recordMark is the start of the comment of everything the connection writes:
-// podos:<server id>:<connection id> (Q1).
-func (p *plugin) recordMark() string { return "podos:" + p.serverID + ":" + p.connID }
+// ulvo:<server id>:<connection id> (Q1).
+func (p *plugin) recordMark() string { return "ulvo:" + p.serverID + ":" + p.connID }
 
 // recordMarkFor is the comment of an A record written for an address (Q2):
 // the address the record was written with is part of it.
@@ -103,7 +103,7 @@ func (p *plugin) convergeRecords(ctx context.Context, r sdk.EdgeRequest, hosts [
 		// Not refused: a refusal holds the host and a working host would lose
 		// its renewals (an answer never removes a working path).
 		for i := range hosts {
-			hosts[i].answer = answer(sdk.EdgeKindOutside, "this connection has no address: run podos cloudflare connect again", "")
+			hosts[i].answer = answer(sdk.EdgeKindOutside, "this connection has no address: run ulvo cloudflare connect again", "")
 		}
 		return respond(hosts), nil
 	}
@@ -278,7 +278,7 @@ func (p *plugin) settleKeep(ctx context.Context, z zone, h *hostClass, rs []dnsR
 		}
 	}
 	if ours == nil {
-		h.answer = answer(sdk.EdgeKindOutside, "no record made by Podos exists for this name, and none is made while its tls is not auto", "")
+		h.answer = answer(sdk.EdgeKindOutside, "no record made by Ulvo exists for this name, and none is made while its tls is not auto", "")
 		return nil
 	}
 	if ours.Content != addr {
@@ -303,7 +303,7 @@ func (p *plugin) recordFault(h *hostClass, err error) error {
 		p.denyDNS = true
 		h.answer = answer(sdk.EdgeKindRefused, "", "the token lacks the permission "+permDNS+" for this zone")
 	case isCode(err, 81053) || isCode(err, 81057) || isCode(err, 81058):
-		h.answer = answer(sdk.EdgeKindOutside, "a DNS record of that name exists that Podos could not read; it is left alone", "")
+		h.answer = answer(sdk.EdgeKindOutside, "a DNS record of that name exists that Ulvo could not read; it is left alone", "")
 	case !isAPIError(err), isStatus(err, 429):
 		return err
 	default:

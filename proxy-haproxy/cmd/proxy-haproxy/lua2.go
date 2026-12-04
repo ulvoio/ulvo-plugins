@@ -6,7 +6,7 @@ package main
 //
 // Every action here
 //   - runs inside pcall (guarded): an error is counted and logged as the fixed
-//     marker "podos-lua-fail STEP", never the error's text (S13: the text of an
+//     marker "ulvo-lua-fail STEP", never the error's text (S13: the text of an
 //     error may hold a credential);
 //   - sets its explicit pass variable (txn.auth_ok, txn.rq_ok, txn.ck_ok) only
 //     as its LAST statement; the configuration answers 503 (request side) or
@@ -15,28 +15,28 @@ package main
 //   - never calls txn:done (it unwinds like an error under pcall): the
 //     refusals are plain `http-request return` rules of the configuration.
 //
-// podos_auth only classifies: txn.auth_ok (right), txn.auth_bad (a counted
+// ulvo_auth only classifies: txn.auth_ok (right), txn.auth_bad (a counted
 // failure) or txn.auth_none (no Basic credentials, not counted). The user's
 // hash was looked up by the configuration with the map converter (H8), the
 // key record too; the HMAC is txn.c:hmac (H5: 2.5 microseconds). The decoded
 // "user:password" is the very input of the HMAC.
-const podosLuaSrc2 = `
+const ulvoLuaSrc2 = `
 local stats = { fail = 0, ckrm = 0, ckfail = 0 }
 
-core.register_cli({ "podos", "stats" }, "podos stats : counters of the script", function(applet)
+core.register_cli({ "ulvo", "stats" }, "ulvo stats : counters of the script", function(applet)
   applet:send(string.format("fail=%d cookie_lines_removed=%d cookie_filter_failed=%d\n", stats.fail, stats.ckrm, stats.ckfail))
 end)
 
 -- The requests a stick table could not take an entry for (every entry held by
--- a live stream): the configuration calls podos_zone with the table's short
+-- a live stream): the configuration calls ulvo_zone with the table's short
 -- name in the branch of such a request; the status reads the counts.
 local zones = { authfail = 0, authfail48 = 0, rate = 0, busy = 0 }
 
-core.register_cli({ "podos", "zones" }, "podos zones : requests a table had no entry for", function(applet)
+core.register_cli({ "ulvo", "zones" }, "ulvo zones : requests a table had no entry for", function(applet)
   applet:send(string.format("authfail=%d authfail48=%d rate=%d busy=%d\n", zones.authfail, zones.authfail48, zones.rate, zones.busy))
 end)
 
-core.register_action("podos_zone", { "http-req" }, function(txn, name)
+core.register_action("ulvo_zone", { "http-req" }, function(txn, name)
   if zones[name] then zones[name] = zones[name] + 1 end
 end, 1)
 
@@ -48,7 +48,7 @@ local function guarded(step, f)
   end, txn) then
       stats.fail = stats.fail + 1
       if step == "resp" then stats.ckfail = stats.ckfail + 1 end
-      core.Alert("podos-lua-fail " .. step)
+      core.Alert("ulvo-lua-fail " .. step)
     end
   end
 end
@@ -74,11 +74,11 @@ local function basic(txn, h)
   return "ok", dec
 end
 
-core.register_action("podos_auth", { "http-req" }, guarded("auth", function(txn)
+core.register_action("ulvo_auth", { "http-req" }, guarded("auth", function(txn)
   local rec = txn:get_var("txn.qa")
-  if type(rec) ~= "string" then error("podos: no record") end
+  if type(rec) ~= "string" then error("ulvo: no record") end
   local key = rec:match("^([^;]+);")
-  if not key then error("podos: bad record") end
+  if not key then error("ulvo: bad record") end
   local vals = txn.http:req_get_headers()["authorization"]
   local h
   if vals then
@@ -103,7 +103,7 @@ core.register_action("podos_auth", { "http-req" }, guarded("auth", function(txn)
   local found = (type(want) == "string" and #want == 64) and 1 or 0
   if found == 0 then want = ZERO end -- an unknown user costs the same work
   local got = txn.c:hex(txn.c:hmac(dec, "sha256", key)):lower()
-  if #got ~= 64 then error("podos: bad mac") end
+  if #got ~= 64 then error("ulvo: bad mac") end
   local diff = 0
   for i = 1, 64 do diff = diff | (got:byte(i) ~ want:byte(i)) end
   if diff == 0 and found == 1 then
@@ -120,16 +120,16 @@ local rqs = memo(function(rec)
   if rec ~= "" then
     for _, it in ipairs(split(rec, ",")) do
       local kind, idx, val = it:match("^([sr])(%d+)=?(.*)$")
-      if not kind then error("podos: bad request header item") end
+      if not kind then error("ulvo: bad request header item") end
       t[#t + 1] = { kind, idx, unpct(val) }
     end
   end
   return t, 2 * #rec + UNIT * (#t + 1)
 end)
 
-core.register_action("podos_rq", { "http-req" }, guarded("rq", function(txn)
+core.register_action("ulvo_rq", { "http-req" }, guarded("rq", function(txn)
   local rec = txn:get_var("txn.qrq")
-  if type(rec) ~= "string" then error("podos: no record") end
+  if type(rec) ~= "string" then error("ulvo: no record") end
   for _, it in ipairs(rqs(rec)) do
     if it[1] == "s" then
       txn:set_var("txn.rq" .. it[2], it[3])
@@ -203,7 +203,7 @@ end
 
 local ckrec = memo(function(rec)
   local s, h, ss = rec:match("^([01]);([01]);(%a*)$")
-  if not s then error("podos: bad cookie record") end
+  if not s then error("ulvo: bad cookie record") end
   return { secure = s == "1", http_only = h == "1", same_site = ss }, 2 * #rec + UNIT
 end)
 
@@ -213,7 +213,7 @@ local function joined(t)
   return table.concat(o, ", ")
 end
 
-core.register_action("podos_resp", { "http-res" }, guarded("resp", function(txn)
+core.register_action("ulvo_resp", { "http-res" }, guarded("resp", function(txn)
   local hdrs = txn.http:res_get_headers()
   local rec = txn:get_var("txn.qcr")
   if type(rec) == "string" then

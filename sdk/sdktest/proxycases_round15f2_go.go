@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The Go cases of group rules2: the ones that are not a row of requests.
@@ -583,7 +583,7 @@ func caseRules2RequestHeaders(t *testing.T, f *pfx) {
 	var names []string
 	for _, n := range pathrule.ClosedRequestHeaders {
 		if strings.HasSuffix(n, "-") {
-			n += "x" // the prefix rules: "podos-" and "sec-websocket-"
+			n += "x" // the prefix rules: "ulvo-" and "sec-websocket-"
 		}
 		names = append(names, http.CanonicalHeaderKey(n))
 	}
@@ -824,7 +824,7 @@ func caseRules2ScriptFailure(t *testing.T, f *pfx) {
 	}
 	waitUntil(t, 10*time.Second, "the fixed marker in the plugin's stderr", func() bool {
 		s := ctl.Stderr()
-		return strings.Contains(s, "podos-js-fail") || strings.Contains(s, "podos-lua-fail")
+		return strings.Contains(s, "ulvo-js-fail") || strings.Contains(s, "ulvo-lua-fail")
 	})
 	for _, n := range append(fx.needles(), secret) {
 		if strings.Contains(ctl.Stderr(), n) {

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // hardTEandCLFramedOnce replaces transfer_encoding_with_content_length_refused

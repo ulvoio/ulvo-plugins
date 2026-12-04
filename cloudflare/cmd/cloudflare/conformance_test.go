@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 // TestConformance runs the SDK's conformance groups (protocol section 12:
@@ -60,7 +60,7 @@ func TestConformance(t *testing.T) {
 						var out []sdktest.ProviderRecord
 						for _, r := range fake.Records("example.com") {
 							out = append(out, sdktest.ProviderRecord{Name: r.Name, Type: r.Type, Value: r.Content,
-								Managed: strings.HasPrefix(r.Comment, "podos:")})
+								Managed: strings.HasPrefix(r.Comment, "ulvo:")})
 						}
 						return out
 					},

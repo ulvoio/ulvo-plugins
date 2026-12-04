@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // status tells what is known: the token, the zones, the permission that is

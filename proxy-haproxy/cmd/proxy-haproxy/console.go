@@ -4,7 +4,7 @@ import "fmt"
 
 // The console route (round 14d, feature console, PROTOCOL.md 13.16): on the edge
 // listener the daemon route of key "server" of an edge host is served, and the
-// daemon gets Podos-Via: edge and Podos-Access, the value of the one
+// daemon gets Ulvo-Via: edge and Ulvo-Access, the value of the one
 // Cf-Access-Jwt-Assertion line. On every other frontend and route neither
 // header is ever sent: both are deleted first, always.
 //
@@ -25,10 +25,10 @@ func consoleRules(r func(string), ret func(int, string, string) string, l layout
 // consoleHeaders deletes both headers on every frontend; the edge frontend then
 // sets them for a console request.
 func consoleHeaders(r func(string), edge bool) {
-	r(`http-request del-header Podos-Via`)
-	r(`http-request del-header Podos-Access`)
+	r(`http-request del-header Ulvo-Via`)
+	r(`http-request del-header Ulvo-Access`)
 	if edge {
-		r(`http-request set-header Podos-Via edge if { var(txn.ce) -m found } { var(txn.dk) -m str server }`)
-		r(`http-request set-header Podos-Access %[var(txn.aj)] if { var(txn.ce) -m found } { var(txn.dk) -m str server } { var(txn.aj) -m found }`)
+		r(`http-request set-header Ulvo-Via edge if { var(txn.ce) -m found } { var(txn.dk) -m str server }`)
+		r(`http-request set-header Ulvo-Access %[var(txn.aj)] if { var(txn.ce) -m found } { var(txn.dk) -m str server } { var(txn.aj) -m found }`)
 	}
 }

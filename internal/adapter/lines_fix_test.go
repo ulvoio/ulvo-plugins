@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // fastClock gives every line its own tokens: the per-route bucket is not what

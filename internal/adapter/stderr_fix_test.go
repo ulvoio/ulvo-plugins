@@ -27,7 +27,7 @@ func TestFilterKeysCutLine(t *testing.T) {
 // mark or not) is no count.
 func TestFilterKeysMarksNeedNginxStart(t *testing.T) {
 	lostLike := `2026/11/30 10:00:00 [error] 12#12: *3 upstream sent invalid header: "[warn] 12#12: send() to syslog failed`
-	busyLike := `2026/11/30 10:00:00 [error] 12#12: *3 upstream sent invalid header: "js: podos-busy`
+	busyLike := `2026/11/30 10:00:00 [error] 12#12: *3 upstream sent invalid header: "js: ulvo-busy`
 	certLike := `2026/11/30 10:00:00 [error] 12#12: *3 upstream sent invalid header: "cannot load certificate "data:": PEM_read_bio_X509_AUX() failed no start line`
 	for _, l := range []string{lostLike, busyLike, certLike} {
 		for _, in := range []string{l, l + `, client: 1.2.3.4, server: x`} {
@@ -45,7 +45,7 @@ func TestFilterKeysMarksNeedNginxStart(t *testing.T) {
 	// and the real ones still count
 	var out bytes.Buffer
 	busy, lost := 0, 0
-	real := "2026/11/30 10:00:00 [warn] 12#12: *7 send() to syslog failed (11: x)\n2026/11/30 10:00:00 [notice] 12#12: js: podos-busy\n"
+	real := "2026/11/30 10:00:00 [warn] 12#12: *7 send() to syslog failed (11: x)\n2026/11/30 10:00:00 [notice] 12#12: js: ulvo-busy\n"
 	FilterKeys(strings.NewReader(real), &out, func() { busy++ }, func() { lost++ })
 	if busy != 1 || lost != 1 {
 		t.Fatalf("busy %d lost %d, want 1 and 1", busy, lost)

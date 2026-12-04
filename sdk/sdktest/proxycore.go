@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The proxy part of the fake core (protocol 0.3). It exists only when the

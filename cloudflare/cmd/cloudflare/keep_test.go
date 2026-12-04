@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 14c, decision B: a host sent with keep (its tls is not auto) never gets
@@ -78,7 +78,7 @@ func TestKeepHostWithNoRecordMakesNone(t *testing.T) {
 	e := offEnv(t)
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "hand.example.com", Content: "192.0.2.7"})
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "theirs.example.com", Content: serverAddr,
-		Comment: "podos:" + testServerID + ":other-conn:" + serverAddr})
+		Comment: "ulvo:" + testServerID + ":other-conn:" + serverAddr})
 	before := e.fake.Records("example.com")
 	got := e.convergeKeep(serverAddr, nil, []string{"new.example.com", "hand.example.com", "theirs.example.com", "x.nowhere.test", "*.example.com"})
 	for _, h := range []string{"new.example.com", "hand.example.com", "theirs.example.com", "x.nowhere.test", "*.example.com"} {

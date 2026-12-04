@@ -15,8 +15,8 @@ func TestFilterKeysVisitorText(t *testing.T) {
 	attackHost := `2026/11/30 10:00:00 [error] 12#12: *4 open() failed, client: 1.2.3.4, server: x, request: "GET /PRIVATE KEY HTTP/1.1", host: "PRIVATE KEY"`
 	fakeBegin := `2026/11/30 10:00:00 [error] 12#12: *5 open() failed, client: 1.2.3.4, server: x, request: "GET /-----BEGIN PRIVATE KEY----- HTTP/1.1", host: "h"`
 	lostWarn := "2026/11/30 10:00:00 [warn] 12#12: *7 send() to syslog failed (11: Resource temporarily unavailable), client: 1.2.3.4, request: \"GET /x HTTP/1.1\""
-	busyLine := "2026/11/30 10:00:00 [warn] 12#12: *8 js: podos-busy, client: 1.2.3.4, server: x, request: \"GET / HTTP/1.1\""
-	forgedBusy := `2026/11/30 10:00:00 [error] 12#12: *9 open() failed, client: 1.2.3.4, request: "GET /js: podos-busy HTTP/1.1"`
+	busyLine := "2026/11/30 10:00:00 [warn] 12#12: *8 js: ulvo-busy, client: 1.2.3.4, server: x, request: \"GET / HTTP/1.1\""
+	forgedBusy := `2026/11/30 10:00:00 [error] 12#12: *9 open() failed, client: 1.2.3.4, request: "GET /js: ulvo-busy HTTP/1.1"`
 	ordinary := "2026/11/30 10:00:01 [warn] 12#12: an ordinary line"
 	body := strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n", 150) // below the bound
 

@@ -141,7 +141,7 @@ type ActionLine struct {
 // EdgeProvider implements the edge extension point (section 18). The plugin
 // is one provider instance: one connection, its own container. ConvergeEdge
 // is repeatable and must make the provider hold exactly the hosts of the
-// request (and nothing else Podos made for this server id), and answer for
+// request (and nothing else Ulvo made for this server id), and answer for
 // every host it was asked and for no other. It must stop when ctx is done and
 // must not put secrets into errors.
 type EdgeProvider interface {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // A script error in the decision (njs exception) is a 503 with the reason

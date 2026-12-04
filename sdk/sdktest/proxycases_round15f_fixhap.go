@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-1, fix round (HAProxy plugin): conformance cases for what the
@@ -92,11 +92,11 @@ func total(bs map[string]*backend, f *pfx) int {
 // routing, on every host, and no tunnel opens (a backend that answers every
 // method with 200 would otherwise be tunnelled to, and inside the tunnel
 // nothing of the proxy's rules applies). A request that follows on the same
-// connection, with a forged Podos-Client and X-Forwarded-For, stays refused.
+// connection, with a forged Ulvo-Client and X-Forwarded-For, stays refused.
 func caseFixHapConnect(t *testing.T, f *pfx) {
 	tbl, bs := f.fixHapTable("shop.test", true)
 	f.apply(tbl)
-	forged := "GET /admin/secret HTTP/1.1\r\nHost: shop.test\r\nPodos-Client: 203.0.113.9\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n"
+	forged := "GET /admin/secret HTTP/1.1\r\nHost: shop.test\r\nUlvo-Client: 203.0.113.9\r\nX-Forwarded-For: 203.0.113.9\r\n\r\n"
 	for _, tls := range []bool{false, true} {
 		for _, target := range []string{"shop.test:80", "shop.test:443", "shop.test", "unknown.test:80", "10.9.9.9:22"} {
 			name := fmt.Sprintf("tls=%v/%s", tls, target)

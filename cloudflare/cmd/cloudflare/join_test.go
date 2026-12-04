@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func TestZonesThatDoNotFitEndWithTheClipMarker(t *testing.T) {
@@ -46,7 +46,7 @@ func TestConnectSetsALongZoneListUpTo3500Bytes(t *testing.T) {
 }
 
 func TestADeepNameIsMadeDNSOnlyAndTheFirstLevelWildcardStaysProxied(t *testing.T) {
-	const detail = "record made by Podos, DNS only: Cloudflare's free certificate does not cover this name"
+	const detail = "record made by Ulvo, DNS only: Cloudflare's free certificate does not cover this name"
 	e := offEnv(t)
 	got := e.convergeAt(serverAddr, "a.b.example.com", "*.c.example.com", "*.example.com", "x.example.com")
 	wantAnswer(t, got, 0, sdk.EdgeKindDirect, detail)
@@ -64,9 +64,9 @@ func TestADeepNameIsMadeDNSOnlyAndTheFirstLevelWildcardStaysProxied(t *testing.T
 	r, _ := e.recordOf("example.com", "a.b.example.com", "A")
 	e.fake.Patch(r.ID, func(r *fakecf.Record) { r.Proxied = true })
 	got = e.convergeAt(serverAddr, "a.b.example.com")
-	wantAnswer(t, got, 0, sdk.EdgeKindProxied, "record made by Podos")
+	wantAnswer(t, got, 0, sdk.EdgeKindProxied, "record made by Ulvo")
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "h.g.example.com", Content: "198.51.100.1", Proxied: true})
-	wantAnswer(t, e.convergeAt(serverAddr, "h.g.example.com"), 0, sdk.EdgeKindProxied, "record not made by Podos")
+	wantAnswer(t, e.convergeAt(serverAddr, "h.g.example.com"), 0, sdk.EdgeKindProxied, "record not made by Ulvo")
 }
 
 func TestStatusSaysTheSSLPermissionCannotBeCheckedYet(t *testing.T) {

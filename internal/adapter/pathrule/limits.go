@@ -117,7 +117,7 @@ var RequestHeaderNames = []ReqHeaderName{
 // ClosedRequestHeaders lists, in lower case, the request header names a rule
 // may never change: hop-by-hop headers, the framing and routing ones, Origin,
 // the names the proxy sets itself and the untrusted names that are not on
-// [RequestHeaderNames]. "podos-" and "sec-websocket-" are prefix rules (see
+// [RequestHeaderNames]. "ulvo-" and "sec-websocket-" are prefix rules (see
 // [ClosedRequestHeader]).
 var ClosedRequestHeaders = []string{
 	"connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade",
@@ -129,10 +129,10 @@ var ClosedRequestHeaders = []string{
 }
 
 // ClosedRequestHeader reports whether a request header name (any case) is on
-// the closed list or starts with "podos-" or "sec-websocket-".
+// the closed list or starts with "ulvo-" or "sec-websocket-".
 func ClosedRequestHeader(name string) bool {
 	l := strings.ToLower(name)
-	return strings.HasPrefix(l, "podos-") || strings.HasPrefix(l, "sec-websocket-") || slices.Contains(ClosedRequestHeaders, l)
+	return strings.HasPrefix(l, "ulvo-") || strings.HasPrefix(l, "sec-websocket-") || slices.Contains(ClosedRequestHeaders, l)
 }
 
 // RequestHeaderName finds a name of the list, in any case.

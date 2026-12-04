@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The vector groups of the rules cases that testdata/rules15f.json does not
@@ -415,7 +415,7 @@ func groupOrder() ruleGroup {
 		return []sdk.ProxyRoute{bk.route("r-0", "shop.test", "", "a"),
 			withAnswer(bk.route("r-st", "shop.test", "/st", "a"), 410, "", false)}
 	})
-	for _, p := range []string{"/.podos-act/rule", "/.podos-act/", "/.podos-tier/x", "/.podos-act/rule?x=1", "/.%70odos-act/rule"} {
+	for _, p := range []string{"/.ulvo-act/rule", "/.ulvo-act/", "/.ulvo-tier/x", "/.ulvo-act/rule?x=1", "/.%70odos-act/rule"} {
 		n := strings.NewReplacer("/", "_", ".", "", "?", "_", "%", "").Replace(p)
 		g.reqs = append(g.reqs, both("order/internal"+n, "order_open", "shop.test", p, answered(404, "", ""))...)
 	}

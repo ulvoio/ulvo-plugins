@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The runner additions of round 15f-2 (repeat, peers with IPv6 source
@@ -51,8 +51,8 @@ type ProxyTestControl interface {
 	// ThrowInScripts(true, text) makes every new script step (password, rate,
 	// requests in flight, request headers, cookie flags and cache rule) throw
 	// an exception whose text is text, until ThrowInScripts(false, ""). The
-	// plugin must log the fixed marker of the step only ("podos-js-fail <step>",
-	// "podos-lua-fail <step>"), never text. Needed by
+	// plugin must log the fixed marker of the step only ("ulvo-js-fail <step>",
+	// "ulvo-lua-fail <step>"), never text. Needed by
 	// rules2_script_failure_closes.
 	ThrowInScripts(on bool, text string)
 	// Stderr returns everything the plugin and the proxy it controls have
@@ -64,13 +64,13 @@ func (f *pfx) control() ProxyTestControl {
 	f.t.Helper()
 	// A product build has no fault hooks: the case cannot run, which is no
 	// failure of the plugin. CI runs these cases once against a test build
-	// (-tags podostest), so a plugin that lost its hooks is caught there.
+	// (-tags ulvotest), so a plugin that lost its hooks is caught there.
 	if f.ctlFn == nil {
-		f.t.Skip("this case needs the fault hooks of a test build (-tags podostest); ProxyTarget.Control is not set")
+		f.t.Skip("this case needs the fault hooks of a test build (-tags ulvotest); ProxyTarget.Control is not set")
 	}
 	c := f.ctlFn(f.core.Dir())
 	if c == nil {
-		f.t.Skip("this case needs the fault hooks of a test build (-tags podostest); the plugin under test is a product build and has none")
+		f.t.Skip("this case needs the fault hooks of a test build (-tags ulvotest); the plugin under test is a product build and has none")
 	}
 	return c
 }

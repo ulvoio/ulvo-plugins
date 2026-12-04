@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func counterLineOf(id string) sdk.ProxyLine {

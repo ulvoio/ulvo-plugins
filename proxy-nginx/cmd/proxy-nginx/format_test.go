@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // oneShot is a PacketConn that returns its datagrams once and then fails.
@@ -38,7 +38,7 @@ func TestRealFormatThroughThePrefixScanner(t *testing.T) {
 		t.Fatal(err)
 	}
 	txt := c.text()
-	i := strings.Index(txt, "log_format podos")
+	i := strings.Index(txt, "log_format ulvo")
 	f := txt[i : i+strings.Index(txt[i:], "';")]
 	f = f[strings.Index(f, "'")+1:]
 	line := func(status, upstream string) string {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const stubPage = "Active connections: 291 \nserver accepts handled requests\n 16630948 16630948 31070465 \nReading: 6 Writing: 179 Waiting: 106 \n"
@@ -95,7 +95,7 @@ func TestConfStubAndLogOrder(t *testing.T) {
 		t.Error("stub_status must be once, on the control server")
 	}
 	// The format is valid JSON when nginx fills the variables, and the prefix comes first.
-	i := strings.Index(txt, "log_format podos")
+	i := strings.Index(txt, "log_format ulvo")
 	f := txt[i : i+strings.Index(txt[i:], "';")]
 	f = f[strings.Index(f, "'")+1:]
 	r := strings.NewReplacer("$rid", "r-1", "$status", "200", "$request_time", "0.004", "$request_length", "10", "$bytes_sent", "20",

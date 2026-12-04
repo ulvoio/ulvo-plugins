@@ -129,13 +129,13 @@ func TestHostKeyIsStable(t *testing.T) {
 }
 
 func TestCheckPath(t *testing.T) {
-	for in, want := range map[string]string{"/": "", "/admin": "/admin", "/a/b-c/d_e/f.g/h~i": "/a/b-c/d_e/f.g/h~i", "/.well-known/other": "/.well-known/other", "/.podosx": "/.podosx"} {
+	for in, want := range map[string]string{"/": "", "/admin": "/admin", "/a/b-c/d_e/f.g/h~i": "/a/b-c/d_e/f.g/h~i", "/.well-known/other": "/.well-known/other", "/.ulvox": "/.ulvox"} {
 		if got, err := CheckPath(in); err != nil || got != want {
 			t.Errorf("CheckPath(%q) = %q, %v", in, got, err)
 		}
 	}
 	for _, in := range []string{"", "admin", "/admin/", "//", "/a//b", "/a/./b", "/a/../b", "/a%20b", "/a b", "/a\\b", "/é", "/a?b", "/a;b",
-		"/.podos-act", "/.podos-tier/x", "/.podos-", "/.well-known/acme-challenge", "/.well-known/acme-challenge/x", "/" + strings.Repeat("a", 1024)} {
+		"/.ulvo-act", "/.ulvo-tier/x", "/.ulvo-", "/.well-known/acme-challenge", "/.well-known/acme-challenge/x", "/" + strings.Repeat("a", 1024)} {
 		if got, err := CheckPath(in); err == nil {
 			t.Errorf("CheckPath(%q) = %q, want an error", in, got)
 		}
@@ -147,21 +147,21 @@ func TestCheckPath(t *testing.T) {
 
 func TestReservedPathIsRefusedInAnyCase(t *testing.T) {
 	for _, p := range []string{
-		"/.podos-x", "/.PODOS-x", "/.Podos-ui", "/.podos-",
+		"/.ulvo-x", "/.ULVO-x", "/.Ulvo-ui", "/.ulvo-",
 		"/.well-known/acme-challenge", "/.WELL-KNOWN/acme-challenge/tok", "/.well-known/ACME-Challenge",
 		"/.well-Known/acme-challenge", // the Kelvin sign folds to "k"
-		"/.Podos-İ",
+		"/.Ulvo-İ",
 	} {
 		if err := ReservedPath(p); err == nil {
 			t.Errorf("ReservedPath(%q) = nil, want a refusal", p)
 		}
 	}
-	for _, p := range []string{"/.podo", "/.podosx", "/.well-known", "/.well-known/acme-challengex", "/x/.podos-x", "/PODOS"} {
+	for _, p := range []string{"/.podo", "/.ulvox", "/.well-known", "/.well-known/acme-challengex", "/x/.ulvo-x", "/ULVO"} {
 		if err := ReservedPath(p); err != nil {
 			t.Errorf("ReservedPath(%q) = %v, want none", p, err)
 		}
 	}
-	e1, e2 := ReservedPath("/.podos-x"), ReservedPath("/.PODOS-x")
+	e1, e2 := ReservedPath("/.ulvo-x"), ReservedPath("/.ULVO-x")
 	if e1 == nil || e2 == nil || e1.Error() != e2.Error() {
 		t.Errorf("the texts differ: %v / %v", e1, e2)
 	}

@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
-var ourMark = "podos:" + testServerID + ":" + connectionID
+var ourMark = "ulvo:" + testServerID + ":" + connectionID
 
 func (e *env) convergeAt(addr string, hosts ...string) []sdk.EdgeAnswer {
 	e.t.Helper()
@@ -80,7 +80,7 @@ func TestMissingRecordIsMadeProxiedAndAnsweredPendingThenProxied(t *testing.T) {
 		t.Fatalf("record: %+v", r)
 	}
 	got = e.convergeAt(serverAddr, "app.example.com")
-	wantAnswer(t, got, 0, sdk.EdgeKindProxied, "record made by Podos")
+	wantAnswer(t, got, 0, sdk.EdgeKindProxied, "record made by Ulvo")
 	if n := len(e.fake.Records("example.com")); n != 1 {
 		t.Fatalf("%d records", n)
 	}
@@ -102,14 +102,14 @@ func TestOurRecordKeepsItsGreyCloudAndFollowsTheAddress(t *testing.T) {
 	r, _ := e.recordOf("example.com", "app.example.com", "A")
 	e.fake.Patch(r.ID, func(r *fakecf.Record) { r.Proxied = false }) // the user, in the dashboard
 	got := e.convergeAt(serverAddr, "app.example.com")
-	wantAnswer(t, got, 0, sdk.EdgeKindDirect, "record made by Podos")
+	wantAnswer(t, got, 0, sdk.EdgeKindDirect, "record made by Ulvo")
 	if r, _ = e.recordOf("example.com", "app.example.com", "A"); r.Proxied {
 		t.Fatal("the grey cloud was turned on again")
 	}
 	// A new address moves content and comment together, never the cloud.
 	e.fake.ResetCalls()
 	got = e.convergeAt("203.0.113.99", "app.example.com")
-	wantAnswer(t, got, 0, sdk.EdgeKindDirect, "record made by Podos")
+	wantAnswer(t, got, 0, sdk.EdgeKindDirect, "record made by Ulvo")
 	r, _ = e.recordOf("example.com", "app.example.com", "A")
 	if r.Content != "203.0.113.99" || r.Comment != ourMark+":203.0.113.99" || r.Proxied {
 		t.Fatalf("after the move: %+v", r)
@@ -136,7 +136,7 @@ func TestOurRecordKeepsItsGreyCloudAndFollowsTheAddress(t *testing.T) {
 
 func TestRecordsThatAreNotOursAreNeverTouched(t *testing.T) {
 	e := offEnv(t)
-	other := "podos:" + otherServer + ":" + connectionID
+	other := "ulvo:" + otherServer + ":" + connectionID
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "hand.example.com", Content: "198.51.100.1", Proxied: true})
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "grey.example.com", Content: "198.51.100.2"})
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "AAAA", Name: "six.example.com", Content: "2001:db8::1", Proxied: true})
@@ -146,8 +146,8 @@ func TestRecordsThatAreNotOursAreNeverTouched(t *testing.T) {
 	// another server's mark, another connection's mark, the 14a form
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "srv.example.com", Content: serverAddr, Comment: other + ":" + serverAddr})
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "con.example.com", Content: serverAddr,
-		Comment: "podos:" + testServerID + ":someone-else:" + serverAddr})
-	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "old.example.com", Content: serverAddr, Comment: "podos:" + testServerID})
+		Comment: "ulvo:" + testServerID + ":someone-else:" + serverAddr})
+	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "old.example.com", Content: serverAddr, Comment: "ulvo:" + testServerID})
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "NS", Name: "sub.example.com", Content: "ns1.example.net"})
 	before := e.fake.Records("example.com")
 	hosts := []string{"hand.example.com", "grey.example.com", "six.example.com", "cn.example.com", "edit.example.com",
@@ -157,11 +157,11 @@ func TestRecordsThatAreNotOursAreNeverTouched(t *testing.T) {
 	// holds this server's address (srv, con, old) stays direct.
 	want := []string{"proxied", "outside", "proxied", "direct", "outside", "direct", "direct", "direct", "outside"}
 	details := map[string]string{
-		"hand.example.com": "record not made by Podos", "six.example.com": "record not made by Podos",
-		"cn.example.com": "record not made by Podos", "srv.example.com": "record not made by Podos",
-		"con.example.com": "record not made by Podos", "old.example.com": "record not made by Podos",
-		"grey.example.com": "record not made by Podos points to another address",
-		"edit.example.com": "record not made by Podos points to another address",
+		"hand.example.com": "record not made by Ulvo", "six.example.com": "record not made by Ulvo",
+		"cn.example.com": "record not made by Ulvo", "srv.example.com": "record not made by Ulvo",
+		"con.example.com": "record not made by Ulvo", "old.example.com": "record not made by Ulvo",
+		"grey.example.com": "record not made by Ulvo points to another address",
+		"edit.example.com": "record not made by Ulvo points to another address",
 	}
 	for i, k := range want {
 		wantAnswer(t, got, i, k, "")
@@ -198,7 +198,7 @@ func TestWildcardIsARecordNamedWithTheStarAndRefusedThroughTheTunnel(t *testing.
 	wantAnswer(t, e.convergeAt(serverAddr, "*.example.com"), 0, sdk.EdgeKindProxied, "")
 	// by hand: left alone
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "*.hand.example.com", Content: "198.51.100.9"})
-	wantAnswer(t, e.convergeAt(serverAddr, "*.hand.example.com"), 0, sdk.EdgeKindOutside, "not made by Podos")
+	wantAnswer(t, e.convergeAt(serverAddr, "*.hand.example.com"), 0, sdk.EdgeKindOutside, "not made by Ulvo")
 
 	on := newEnv(t, envOpts{})
 	on.fake.AddZone("example.com", "acct1")
@@ -216,7 +216,7 @@ func TestAHostThatLeftLosesOnlyItsOwnRecord(t *testing.T) {
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "hand.example.com", Content: serverAddr})
 	// another connection of the same server, same zone
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "theirs.example.com", Content: serverAddr,
-		Comment: "podos:" + testServerID + ":other-conn:" + serverAddr})
+		Comment: "ulvo:" + testServerID + ":other-conn:" + serverAddr})
 	e.convergeAt(serverAddr, "a.example.com", "b.example.com")
 	e.convergeAt("203.0.113.77", "a.example.com") // b leaves, and the address changed since b was written
 	if _, ok := e.recordOf("example.com", "b.example.com", "A"); ok {
@@ -304,7 +304,7 @@ func TestACommentThatCannotFitIsShortenedByAFixedRule(t *testing.T) {
 	}
 	e.convergeAt("255.255.255.255", "app.example.com")
 	r, _ := e.recordOf("example.com", "app.example.com", "A")
-	if len(r.Comment) == 0 || len(r.Comment) > 100 || !strings.HasPrefix(r.Comment, "podos:"+testServerID+":"+short+":") {
+	if len(r.Comment) == 0 || len(r.Comment) > 100 || !strings.HasPrefix(r.Comment, "ulvo:"+testServerID+":"+short+":") {
 		t.Fatalf("%d: %q", len(r.Comment), r.Comment)
 	}
 }
@@ -516,7 +516,7 @@ func TestStatusSaysKindRecordZoneModeAndMissingPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(lines, "\n")
-	for _, want := range []string{"host app.example.com: proxied (record made by Podos), fault: the zone's SSL/TLS mode is Flexible",
+	for _, want := range []string{"host app.example.com: proxied (record made by Ulvo), fault: the zone's SSL/TLS mode is Flexible",
 		"host x.nozone.net: outside", "zone example.com: SSL/TLS mode flexible", "address: " + serverAddr} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("status lacks %q:\n%s", want, all)
@@ -541,7 +541,7 @@ func TestDisconnectRemovesOurARecordsAndTXTAndLeavesTheHandMadeOne(t *testing.T)
 			hand := e.fake.AddRecord("example.com", fakecf.Record{Type: "A", Name: "hand.example.com", Content: serverAddr})
 			handTXT := e.fake.AddRecord("example.com", fakecf.Record{Type: "TXT", Name: "_acme-challenge.hand.example.com", Content: "x"})
 			theirs := e.fake.AddRecord("other.org", fakecf.Record{Type: "A", Name: "theirs.other.org", Content: serverAddr,
-				Comment: "podos:" + testServerID + ":" + connectionID + "2:" + serverAddr}) // a longer id that starts with ours
+				Comment: "ulvo:" + testServerID + ":" + connectionID + "2:" + serverAddr}) // a longer id that starts with ours
 			// the A records and the challenge records are made by the plugin
 			if tunnel == "off" {
 				e.convergeAt(serverAddr, "a.example.com", "b.other.org")

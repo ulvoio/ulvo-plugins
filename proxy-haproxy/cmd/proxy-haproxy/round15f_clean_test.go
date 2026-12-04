@@ -14,17 +14,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
 )
 
 // Trial H4 as a test: every `clean` vector of the shared file goes through the
 // REAL HAProxy with the very rules the frontends use (cleanPathRules), and its
 // cleaned path in the encoded form must equal pathrule's. Needs the proxy named
-// by PODOS_PROXY_BIN (a vector whose raw path cannot be written on a request
+// by ULVO_PROXY_BIN (a vector whose raw path cannot be written on a request
 // line as it stands - a blank, a control byte, nothing - is not sent).
 
 func proxyBin(t *testing.T) string {
-	bin := os.Getenv("PODOS_PROXY_BIN")
+	bin := os.Getenv("ULVO_PROXY_BIN")
 	if bin == "" {
 		bin = "/usr/local/sbin/haproxy"
 	}

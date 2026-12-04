@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func testLimits() sdk.ProxyLimits {
@@ -67,7 +67,7 @@ func TestTextHasTheRules(t *testing.T) {
 		"backend daemon from routes", "server daemon 10.90.0.1:7891",
 		"http-request del-header x-real-ip", "http-request del-header forwarded", "http-request del-header _ -m sub",
 		"http-request set-header X-Forwarded-For %[var(txn.client)]",
-		"lua-load /run/p/cfg/podos.lua", "expose-experimental-directives",
+		"lua-load /run/p/cfg/ulvo.lua", "expose-experimental-directives",
 		"http-request do-log", "log-steps close", "log /run/p/log.sock len 8192 format raw local0", "defaults fdef", "defaults routes",
 		"http-request return status 400 content-type text/plain string \"bad request\\n\" if { req.hdr_cnt(http2-settings) gt 0 }",
 	} {
@@ -85,7 +85,7 @@ func TestTextHasTheRules(t *testing.T) {
 		}
 	}
 	// M2 (15f-1): the CONNECT refusal is the first rule of both frontends; S4:
-	// the podos- refusal is the second
+	// the ulvo- refusal is the second
 	for _, fe := range []string{"frontend fe_http", "frontend fe_https"} {
 		i := strings.Index(cfg, fe)
 		rules := strings.Split(cfg[i:], "\n")
@@ -101,7 +101,7 @@ func TestTextHasTheRules(t *testing.T) {
 		if len(first) < 2 || !strings.Contains(first[0], "{ method CONNECT }") || !strings.Contains(first[0], "status 405") {
 			t.Errorf("%s: first http-request rule is %q, want the 405 for CONNECT", fe, first)
 		}
-		if len(first) < 2 || !strings.Contains(first[1], "podos-") || !strings.Contains(first[1], "status 400") {
+		if len(first) < 2 || !strings.Contains(first[1], "ulvo-") || !strings.Contains(first[1], "status 400") {
 			t.Errorf("%s: second http-request rule is %q", fe, first)
 		}
 	}
@@ -293,11 +293,11 @@ func TestCleanPEM(t *testing.T) {
 }
 
 // TestWriteSample writes a complete configuration for `haproxy -c` (set
-// PODOS_GEN_OUT to an empty directory): the check on a real HAProxy.
+// ULVO_GEN_OUT to an empty directory): the check on a real HAProxy.
 func TestWriteSample(t *testing.T) {
-	out := os.Getenv("PODOS_GEN_OUT")
+	out := os.Getenv("ULVO_GEN_OUT")
 	if out == "" {
-		t.Skip("PODOS_GEN_OUT is not set")
+		t.Skip("ULVO_GEN_OUT is not set")
 	}
 	l := layout{Dir: out, Root: filepath.Join(out, "cfg")}
 	if err := cleanDir(out); err != nil {

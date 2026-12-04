@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // listenSpec is one handed-over socket as HAProxy must be told about it.
@@ -25,7 +25,7 @@ type listenSpec struct {
 type layout struct{ Dir, Root string }
 
 func (l layout) cfg() string             { return l.Root + "/haproxy.cfg" }
-func (l layout) lua() string             { return l.Root + "/podos.lua" }
+func (l layout) lua() string             { return l.Root + "/ulvo.lua" }
 func (l layout) err400() string          { return l.Root + "/400.http" }
 func (l layout) crtList() string         { return l.Root + "/crt.list" }
 func (l layout) mapPath(n string) string { return l.Root + "/m/" + n + ".map" }
@@ -270,7 +270,7 @@ func weightArg(w int) string {
 }
 
 // frontend writes one public frontend. The rules are in the order of the
-// design: the podos- refusal is the first of both frontends.
+// design: the ulvo- refusal is the first of both frontends.
 //
 // edge (round 14a, edge.go) is the third listener: it is a TLS host's request
 // (scheme https, no 308, HSTS) on plain HTTP, with the three rules of edge.go
@@ -300,12 +300,12 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	}
 	// Round 15f-1, M2: no tunnel opens before the rules have run. A CONNECT that
 	// the application answers with 2xx makes HAProxy a blind pipe to it (nothing
-	// of the rules below applies inside, a forged Podos-Client included), so
+	// of the rules below applies inside, a forged Ulvo-Client included), so
 	// CONNECT is refused first of all, on every host, over HTTP/1 and HTTP/2.
 	// The other tunnel is the upgrade (below): only a WebSocket one is let on.
 	r(ret(405, "method not allowed", `if { method CONNECT }`))
 	// S4: first of all.
-	r(ret(400, "bad request", `if { req.hdr_names(:) -m reg -i "(^|:)podos-" }`))
+	r(ret(400, "bad request", `if { req.hdr_names(:) -m reg -i "(^|:)ulvo-" }`))
 	r(ret(400, "bad request", `if { req.hdr_cnt(host) gt 1 }`))
 	// Two Authorization lines are no credential (nginx answers 400 as well): 400
 	// before the password step, so the request is never counted for the lock.
@@ -436,14 +436,14 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	r(ret(404, "unknown host", `unless { var(txn.id) -m found }`))
 	r(fmt.Sprintf(`http-request set-var(txn.dk) var(txn.id),map(%s)`, l.mapPath("daemon")))
 	// F8: the proxies' own internal paths are no one's route.
-	r(`http-request set-var(txn.ri) int(1) if { var(txn.ck) -m reg "^/[.]podos-(act|tier)(/|\$)" } !{ var(txn.dk) -m found }`)
+	r(`http-request set-var(txn.ri) int(1) if { var(txn.ck) -m reg "^/[.]ulvo-(act|tier)(/|\$)" } !{ var(txn.dk) -m found }`)
 	r(`http-request unset-var(txn.id) if { var(txn.ri) -m found }`)
 	r(ret(404, "not found", `if { var(txn.ri) -m found }`))
 	// F9, 7: deny, then allow, on the peer of the socket (src,hex: 4 or 16
 	// bytes); the check is Lua, entered only for a route with an address rule.
 	r(fmt.Sprintf(`http-request set-var(txn.ac) var(txn.id),map_str(%s)`, l.mapPath("addr")))
 	frontendClient(r, l)
-	r(`http-request lua.podos_gate if { var(txn.ac) -m found }`)
+	r(`http-request lua.ulvo_gate if { var(txn.ac) -m found }`)
 	// Fail closed (round 15f-1, M3). HAProxy goes on with the next rule when a
 	// Lua action fails (out of memory, an error, a timeout), which would be a
 	// pass. The gate therefore sets txn.ok as the LAST thing it does when it lets
@@ -461,8 +461,8 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	r(fmt.Sprintf(`http-request set-var(txn.hd) var(txn.id),map_str(%s)`, l.mapPath("hdr")))
 	r(`http-request set-var(txn.nd) var(txn.hd),field(1,;) if { var(txn.hd) -m found }`)
 	r(fmt.Sprintf(`http-request set-var(txn.an) var(txn.id),map_str(%s)`, l.mapPath("ans")))
-	r(`http-request lua.podos_answer if { var(txn.an) -m found }`)
-	// podos_answer ends the transaction with its reply; reaching this rule means
+	r(`http-request lua.ulvo_answer if { var(txn.an) -m found }`)
+	// ulvo_answer ends the transaction with its reply; reaching this rule means
 	// it failed, and the request must not go on to the backend.
 	r(ret(503, "service unavailable", `if { var(txn.an) -m found }`))
 	// Round 15f-2, step 12: the requests in flight, then the request headers.
@@ -476,14 +476,14 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	r(`http-request set-var-fmt(txn.up) "%[var(txn.rr),field(2,;),url_dec(0)]%[var(txn.ck),bytes(txn.pl)]" if { var(txn.rr) -m found }`)
 	r(`http-request set-var(txn.up) str(/) if { var(txn.rr) -m found } { var(txn.up),length eq 0 }`)
 	r(`http-request set-path "%[var(txn.up)]" if { var(txn.rr) -m found }`)
-	// S4: only the daemon backend ever gets a Podos-* header.
-	for _, h := range []string{"Podos-Route", "Podos-Client", "Podos-Scheme", "Podos-Request-Id"} {
+	// S4: only the daemon backend ever gets an Ulvo-* header.
+	for _, h := range []string{"Ulvo-Route", "Ulvo-Client", "Ulvo-Scheme", "Ulvo-Request-Id"} {
 		r("http-request del-header " + h + " unless { var(txn.dk) -m found }")
 	}
-	r(`http-request set-header Podos-Route %[var(txn.dk)] if { var(txn.dk) -m found }`)
-	r(`http-request set-header Podos-Client %[var(txn.client)] if { var(txn.dk) -m found }`)
-	r(fmt.Sprintf(`http-request set-header Podos-Scheme %s if { var(txn.dk) -m found }`, scheme))
-	r(`http-request set-header Podos-Request-Id %[var(txn.rid)] if { var(txn.dk) -m found }`)
+	r(`http-request set-header Ulvo-Route %[var(txn.dk)] if { var(txn.dk) -m found }`)
+	r(`http-request set-header Ulvo-Client %[var(txn.client)] if { var(txn.dk) -m found }`)
+	r(fmt.Sprintf(`http-request set-header Ulvo-Scheme %s if { var(txn.dk) -m found }`, scheme))
+	r(`http-request set-header Ulvo-Request-Id %[var(txn.rid)] if { var(txn.dk) -m found }`)
 	consoleHeaders(r, edge)
 	r(`http-request set-header X-Forwarded-For %[var(txn.client)]`)
 	r(fmt.Sprintf(`http-request set-header X-Forwarded-Proto %s`, scheme))
@@ -503,7 +503,7 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	// The rule's changes come after the application's answer and before the
 	// defaults below, which fill only a name that is absent AND that the rule
 	// did not name (txn.nd, ",name,name,"): a header the rule removed stays gone.
-	r(`http-response lua.podos_headers if { var(txn.hd) -m found }`)
+	r(`http-response lua.ulvo_headers if { var(txn.hd) -m found }`)
 	// The same for the response: a rule that removes or sets a header (a cookie,
 	// a policy) must not let the application's answer through unchanged when
 	// the script failed half way; txn.hok is set by its last statement.

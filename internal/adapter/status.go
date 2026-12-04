@@ -6,13 +6,13 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // ScriptFailMarks are the fixed markers a plugin's script logs when a step
 // throws (round 15f-2, design [S13]): the marker and the step's name, never
 // the text of the exception.
-var ScriptFailMarks = []string{"podos-js-fail ", "podos-lua-fail "}
+var ScriptFailMarks = []string{"ulvo-js-fail ", "ulvo-lua-fail "}
 
 // StatusCounters are the round 15f-2 counters of the status answer
 // (sdk.ProxyStatus): one per plugin, safe for concurrent use. A plugin feeds

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // RunProxyHardening runs the hardening suite of the proxy extension point
@@ -76,7 +76,7 @@ func hardNoVersion(t *testing.T, f *pfx) {
 	hardFixture(t, f)
 	probes := map[string]string{
 		"unknown host (404)":      "GET / HTTP/1.1\r\nHost: nope.example.com\r\nConnection: close\r\n\r\n",
-		"invalid request (400)":   "GET / HTTP/1.1\r\nHost: app.example.com\r\nPodos-X: 1\r\nConnection: close\r\n\r\n",
+		"invalid request (400)":   "GET / HTTP/1.1\r\nHost: app.example.com\r\nUlvo-X: 1\r\nConnection: close\r\n\r\n",
 		"broken request line":     "GARBAGE\r\n\r\n",
 		"served request":          "GET / HTTP/1.1\r\nHost: app.example.com\r\nConnection: close\r\n\r\n",
 		"body over the limit 413": "POST / HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 99999999999\r\nConnection: close\r\n\r\n",

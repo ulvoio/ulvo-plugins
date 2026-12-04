@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
-// manifest mirrors podos-plugin.toml (the SDK does not parse the TOML file;
+// manifest mirrors ulvo-plugin.toml (the SDK does not parse the TOML file;
 // TestManifestMatches keeps the two equal).
 var manifest = sdktest.Manifest{
 	Name:            pluginName,
@@ -25,7 +25,7 @@ var manifest = sdktest.Manifest{
 
 const testToken = "test-token-123456"
 
-// TestConformance runs the Podos conformance suite (protocol section 12).
+// TestConformance runs the Ulvo conformance suite (protocol section 12).
 func TestConformance(t *testing.T) {
 	const zone = "example.com."
 	sdktest.RunConformance(t, sdktest.Target{
@@ -97,7 +97,7 @@ func TestRateLimitIsUnavailableWithRetryAfter(t *testing.T) {
 
 // --- the manifest file against the Go description ---
 
-// tomlFile is what the test needs from podos-plugin.toml: the top-level keys
+// tomlFile is what the test needs from ulvo-plugin.toml: the top-level keys
 // and the keys of each [[config]] and [[action]] table. It reads one
 // "key = value" per line; it is not a TOML parser.
 type tomlFile struct {
@@ -165,9 +165,9 @@ func list(v string) []string {
 	return out
 }
 
-// TestManifestMatches keeps sdktest.Manifest equal to podos-plugin.toml.
+// TestManifestMatches keeps sdktest.Manifest equal to ulvo-plugin.toml.
 func TestManifestMatches(t *testing.T) {
-	f := readTOML(t, "podos-plugin.toml")
+	f := readTOML(t, "ulvo-plugin.toml")
 	if got := text(f.top["name"]); got != manifest.Name {
 		t.Errorf("name: file %q, Go %q", got, manifest.Name)
 	}

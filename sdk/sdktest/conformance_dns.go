@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // --- dns ---
@@ -130,7 +130,7 @@ func (tg Target) testDNS(t testing.TB, run runner) {
 			t.Fatalf("cleanup: %v", err)
 		}
 		if got := find(fx.Records(), c.FQDN, "TXT"); len(got) != 1 || unquote(got[0].Value) != c.Value {
-			t.Errorf("cleanup removed a record Podos did not make: %v", got)
+			t.Errorf("cleanup removed a record Ulvo did not make: %v", got)
 		}
 	})
 	run(t, "cleanup_in_no_zone_succeeds", func(t testing.TB) {

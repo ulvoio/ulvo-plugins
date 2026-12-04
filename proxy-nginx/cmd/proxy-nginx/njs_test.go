@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
 )
 
 // The path functions of route.js are a copy of internal/adapter/pathrule in
@@ -528,16 +528,16 @@ func TestConfigHasNoCoreAndNoHooksInProduction(t *testing.T) {
 	if !strings.Contains(text, "worker_rlimit_core 0;") {
 		t.Error("worker_rlimit_core 0 is missing")
 	}
-	if strings.Contains(text, "PODOS_TEST_BUILD") || strings.Contains(text, "env ") {
+	if strings.Contains(text, "ULVO_TEST_BUILD") || strings.Contains(text, "env ") {
 		t.Error("the configuration has an env line")
 	}
 }
 
 // The text of route.js that is embedded (the source) has no hook in any build,
 // and the one that runs has none in a product build: the hooks come from the
-// marker comments, in a build with the tag podostest only.
+// marker comments, in a build with the tag ulvotest only.
 func TestProductRouteJSHasNoHook(t *testing.T) {
-	for _, bad := range []string{"hook(", "PODOS_TEST_BUILD", "TESTBUILD", "process.env"} {
+	for _, bad := range []string{"hook(", "ULVO_TEST_BUILD", "TESTBUILD", "process.env"} {
 		if bytes.Contains(routeSrc, []byte(bad)) {
 			t.Errorf("the embedded route.js contains %q", bad)
 		}

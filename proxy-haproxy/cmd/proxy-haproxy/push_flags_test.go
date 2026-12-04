@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // mergeFlags (a half-pushed hosts map) must keep every flag maps() writes: the

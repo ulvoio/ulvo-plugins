@@ -50,7 +50,7 @@ jobs:
       # Which adapter is tested here: the reference proxy of sdk/sdktest runs
       # all the cases (it has its own fault hooks). The cases of proxy-nginx
       # and proxy-haproxy need the real proxy, which this runner has not, and
-      # skip. The adapters, built WITHOUT -tags podostest, are tested by
+      # skip. The adapters, built WITHOUT -tags ulvotest, are tested by
       # proxy-image.yml inside the images; the fault cases run there once
       # against an adapter built with the tag (tools/test-image.sh).
       - name: make check

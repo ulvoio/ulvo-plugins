@@ -1,4 +1,4 @@
-// Package sdk is the Podos plugin SDK for protocol 0.4: the wire types, a
+// Package sdk is the Ulvo plugin SDK for protocol 0.4: the wire types, a
 // client for the plugin API on core.sock, and a small runtime (Run) that
 // serves the hooks on plugin.sock. The specification is PROTOCOL.md.
 //
@@ -19,7 +19,7 @@ const ProtocolVersion = "0.4"
 
 // Wire constants (protocol section 3).
 const (
-	HeaderRequestID = "Podos-Request-Id"
+	HeaderRequestID = "Ulvo-Request-Id"
 	// MaxBodyBytes is the largest body in either direction.
 	MaxBodyBytes = 1 << 20
 	// PluginAPIPrefix and HookPrefix are the path prefixes; the 0 is the
@@ -27,7 +27,7 @@ const (
 	PluginAPIPrefix = "/plugin/v0"
 	HookPrefix      = "/hook/v0"
 	// EnvPluginDir names the variable that holds the socket directory.
-	EnvPluginDir = "PODOS_PLUGIN_DIR"
+	EnvPluginDir = "ULVO_PLUGIN_DIR"
 	CoreSocket   = "core.sock"
 	PluginSocket = "plugin.sock"
 )
@@ -108,8 +108,8 @@ func (r HelloResponse) LogValue() slog.Value {
 
 // ServerInfo is the "server" object of the hello answer.
 type ServerInfo struct {
-	PodosVersion string `json:"podos_version"`
-	TickSeconds  int    `json:"tick_seconds"`
+	UlvoVersion string `json:"ulvo_version"`
+	TickSeconds int    `json:"tick_seconds"`
 }
 
 // ConfigResponse is the answer of GET /config and the body of the

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
@@ -152,7 +152,7 @@ func (c *apiClient) publicIPs(ctx context.Context) ([]string, error) {
 		return nil, c.clean(fmt.Errorf("cloudflare ips: %w", err))
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "podos-cloudflare")
+	req.Header.Set("User-Agent", "ulvo-cloudflare")
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, c.clean(fmt.Errorf("cloudflare ips: %w", err))

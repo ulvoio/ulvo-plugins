@@ -5,14 +5,14 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // provider is an in-memory fake of a DNS provider. Replace it with a client
 // of your real provider; keep the rules the methods follow:
 //   - find the zone by asking the provider for its zones, not by cutting the
 //     name;
-//   - mark every record you create as owned by Podos (a comment or a tag at a
+//   - mark every record you create as owned by Ulvo (a comment or a tag at a
 //     real provider) and change or delete only marked records;
 //   - every method takes the context and stops when it is done.
 type provider struct {
@@ -47,7 +47,7 @@ func errFromAPI(status int, retryAfterSeconds int) error {
 
 type record struct {
 	name, typ, value string
-	owned            bool // the "owned by Podos" mark
+	owned            bool // the "owned by Ulvo" mark
 }
 
 func newProvider(zones ...string) *provider { return &provider{zones: zones} }

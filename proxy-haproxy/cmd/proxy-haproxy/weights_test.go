@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // weightModel is one route r1 with the backends addrA and addrB and these weights.

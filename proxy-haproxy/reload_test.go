@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 type lockedBuf struct {
@@ -54,7 +54,7 @@ func newRigFeatures(t *testing.T, headerBytes int, tweak func(features []string)
 	if tweak != nil {
 		tg.Manifest.Features = tweak(append([]string{}, tg.Manifest.Features...))
 	}
-	bin := os.Getenv("PODOS_PROXY_BIN")
+	bin := os.Getenv("ULVO_PROXY_BIN")
 	if bin == "" {
 		bin = "/usr/local/sbin/haproxy"
 	}
@@ -66,7 +66,7 @@ func newRigFeatures(t *testing.T, headerBytes int, tweak func(features []string)
 	work := t.TempDir()
 	logs := &lockedBuf{}
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+core.Dir(), "PODOS_PLUGIN_SAME_PIDNS=1", "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
+	cmd.Env = append(os.Environ(), "ULVO_PLUGIN_DIR="+core.Dir(), "ULVO_PLUGIN_SAME_PIDNS=1", "ULVO_PROXY_DIR="+work, "ULVO_PROXY_BIN="+bin)
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

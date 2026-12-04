@@ -1,6 +1,6 @@
-> The source of this document lives in the Podos project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.4.
+> The source of this document lives in the Ulvo project (`docs/plugin-protocol.md`); this file is a copy of protocol 0.4.
 
-# Podos plugin protocol, version 0.4
+# Ulvo plugin protocol, version 0.4
 
 Status: unstable. Until protocol 1.0 any version may break the previous
 one. Version 0.1 is the protocol of provider plugins (sections 1 to 12);
@@ -15,21 +15,21 @@ The words "must" and "may" are requirements on a plugin or on the core.
 
 ## 1. Parts
 
-- **Core**: the Podos daemon. It installs, starts, supervises and stops
+- **Core**: the Ulvo daemon. It installs, starts, supervises and stops
   plugins, and applies everything a plugin asks for.
-- **Plugin**: an OCI image with one long-running process. Podos runs it as
-  a container in the reserved namespace `podos-system`.
+- **Plugin**: an OCI image with one long-running process. Ulvo runs it as
+  a container in the reserved namespace `ulvo-system`.
 - **Plugin API**: HTTP calls from the plugin to the core.
 - **Hooks**: HTTP calls from the core to the plugin.
 
 ## 2. Container contract
 
-- The image holds the manifest at `/podos-plugin.toml` (section 9).
+- The image holds the manifest at `/ulvo-plugin.toml` (section 9).
 - The container runs without added capabilities, without host network or
   host mounts, with a read-only root filesystem and a writable `/tmp`. It
   has outbound network access and DNS. Nothing can reach it from outside.
-- Podos mounts one directory at `/run/podos-plugin` and sets
-  `PODOS_PLUGIN_DIR` to that path. It contains:
+- Ulvo mounts one directory at `/run/ulvo-plugin` and sets
+  `ULVO_PLUGIN_DIR` to that path. It contains:
   - `core.sock`: created by the core before the container starts. The
     plugin connects to it. Each plugin has its own; the socket is the
     plugin's identity, so there is no token.
@@ -39,14 +39,14 @@ The words "must" and "may" are requirements on a plugin or on the core.
     program of the container such as `cloudflared`): on Linux it reads
     `SO_PEERCRED`, whose pid is translated into the namespace of the reader,
     so the core, outside the container, reads as pid 0 and every process
-    inside reads as its pid. Round 14d. `PODOS_PLUGIN_SAME_PIDNS=1` (and
+    inside reads as its pid. Round 14d. `ULVO_PLUGIN_SAME_PIDNS=1` (and
     `sdk.Options.SamePIDNamespace`) turn the check off for tests that run a
     fake core as a process beside the plugin; a plugin in a container never
     sets it.
 - The environment and the command line never carry configuration or
   secrets. They arrive in the `hello` answer.
 - The process must stop within 10 seconds of `SIGTERM`. Standard output and
-  standard error are the plugin's log (`podos plugin logs NAME`). A plugin
+  standard error are the plugin's log (`ulvo plugin logs NAME`). A plugin
   must not log secrets.
 - Nothing in the container survives a restart. Durable data goes into the
   plugin's key-value store (section 6.6).
@@ -67,9 +67,9 @@ The words "must" and "may" are requirements on a plugin or on the core.
 - An unknown path, an unknown hook and a wrong method answer `not_found`.
 - Removing something that does not exist succeeds (`DELETE` in the plugin
   API, clean-up hooks).
-- Every request from the core carries the header `Podos-Request-Id`. A
+- Every request from the core carries the header `Ulvo-Request-Id`. A
   plugin should put it in its log lines and must send it back unchanged in
-  `Podos-Request-Id` on plugin API calls made while handling that hook.
+  `Ulvo-Request-Id` on plugin API calls made while handling that hook.
 - Receivers must ignore JSON fields they do not know. A list is never
   `null`: an empty list is `[]`, and a receiver may refuse `null`.
 - Times are RFC 3339 in UTC. Durations are whole seconds in fields named
@@ -129,7 +129,7 @@ Answer:
   "config": {"api_token": "…", "strict": true},
   "secret_fields": ["api_token"],
   "config_version": 7,
-  "server": {"podos_version": "0.1.0", "tick_seconds": 300}
+  "server": {"ulvo_version": "0.1.0", "tick_seconds": 300}
 }
 ```
 
@@ -174,7 +174,7 @@ Answer:
   a plugin at a time. Hooks of different extension points may overlap.
 - **Failure.** When a hook fails or the plugin is not ready, the state the
   core applied last stays in force. The core repeats with a growing delay
-  and shows the failure in `podos plugin ls`.
+  and shows the failure in `ulvo plugin ls`.
 - **Clean-up is best effort.** A clean-up hook for something that no longer
   exists answers success.
 
@@ -191,7 +191,7 @@ answers `capability_denied`.
 | `GET /domains` | `domains-read` | The domains of all deployed services. |
 | `PUT /ingress-policy` | `ingress-policy` | Desired policy for the public ingress. |
 | `DELETE /ingress-policy` | `ingress-policy` | Remove the plugin's policy. |
-| `POST /client-certificates` | `ingress-policy` | A client certificate from the Podos internal CA. |
+| `POST /client-certificates` | `ingress-policy` | A client certificate from the Ulvo internal CA. |
 | `PUT /firewall-sources/NAME` | `firewall-sources` | A named set of source addresses. |
 | `DELETE /firewall-sources/NAME` | `firewall-sources` | Remove the set. |
 | `GET`, `PUT`, `DELETE /state/KEY` | none | The plugin's own key-value store. |
@@ -208,7 +208,7 @@ the same objects as in `hello`. Field names and types are those of the manifest 
 ```
 
 `state` is `ok`, `degraded` or `failing`. `message` is one line of at most
-200 characters, shown in `podos plugin ls`.
+200 characters, shown in `ulvo plugin ls`.
 
 ### 6.3 `GET /domains`
 
@@ -256,7 +256,7 @@ Answer `{"certificate_pem": "…", "private_key_pem": "…", "ca_pem": "…",
 "not_after": "2027-02-12T00:00:00Z"}`. `valid_seconds` is required, from
 3600 to 31536000 (one year). The certificate is for client
 authentication only. It exists for services that must present a client
-certificate to the Podos ingress (authenticated origin pulls). The plugin
+certificate to the Ulvo ingress (authenticated origin pulls). The plugin
 must treat the key as a secret and must not log it.
 
 ### 6.6 Key-value store
@@ -264,7 +264,7 @@ must treat the key as a secret and must not log it.
 `PUT /state/KEY` stores the request body (any JSON), `GET` returns it,
 `DELETE` removes it, `GET /state` lists the keys as `{"keys": ["a", "b"]}`.
 A key matches `[a-z0-9][a-z0-9._-]{0,63}`. At most 64 keys of 64 KiB each:
-a 65th key answers `conflict`, a larger value `invalid`. Podos stores the
+a 65th key answers `conflict`, a larger value `invalid`. Ulvo stores the
 values encrypted and deletes them when the plugin is removed.
 
 ### 6.7 `PUT /firewall-sources/NAME`
@@ -274,7 +274,7 @@ the pattern of a key (section 6.6). `cidrs` holds 1 to 1024 entries;
 `valid_seconds` is required, 60 to 604800, with the meaning of section 6.4.
 The core stores
 the set under the plugin's name (`cloudflare/NAME`). An administrator
-refers to it in host firewall rules once Podos has a host firewall; until
+refers to it in host firewall rules once Ulvo has a host firewall; until
 then the set is stored and shown only.
 
 ## 7. Hooks (core calls plugin)
@@ -307,8 +307,8 @@ when the capability of the same name is granted.
   `hello`. The plugin refreshes whatever it publishes (address ranges,
   policies) and renews what expires.
 - `POST /action/NAME`: an action from the manifest, started with
-  `podos PLUGIN NAME [key=value ...]` or the longer
-  `podos plugin run PLUGIN NAME [key=value ...]` (section 10.1). Request
+  `ulvo PLUGIN NAME [key=value ...]` or the longer
+  `ulvo plugin run PLUGIN NAME [key=value ...]` (section 10.1). Request
   `{"args": {"zone": "example.com"}}`. Every value in `args` is a JSON
   string; the core has checked it against the type the manifest declares
   (`"true"` for a `bool`). The answer is status 200 with
@@ -336,7 +336,7 @@ instance of that host's connection, and builds the name itself:
   `*.`), with no trailing dot. `value` is exactly 43 characters of
   base64url. The SDK checks the shape and answers `invalid` otherwise; a
   plugin still refuses an `fqdn` that is not the challenge name of `host`.
-- `present` creates the TXT record (TTL 60, marked as made by Podos) and
+- `present` creates the TXT record (TTL 60, marked as made by Ulvo) and
   answers only when the value is visible to the plugin's own resolver. It
   asks the resolver only after the record exists, so that no negative answer
   is cached. Cloudflare's plugin asks at once, then every 2 seconds for at
@@ -351,7 +351,7 @@ instance of that host's connection, and builds the name itself:
 - The plugin finds the zone by asking the provider for its zones, not by
   cutting the name. A name in no zone of the token answers `not_applicable`
   (`present`); `cleanup` of such a name succeeds.
-- The mark of Cloudflare's records is `podos:<server id>:<connection id>`
+- The mark of Cloudflare's records is `ulvo:<server id>:<connection id>`
   (section 18.2); an A record adds `:<address>`. A plugin that writes
   records puts its connection's scope into the mark, so that two
   connections with a token for one zone never touch each other's records.
@@ -397,8 +397,8 @@ These have no hooks of their own. The plugin publishes with the plugin API
 
 | Capability | Allows |
 |---|---|
-| `dns` | The `dns` hooks: Podos lets the plugin create and delete the DNS-01 validation records. |
-| `certificates` | The `certificates` hook: Podos may use certificates signed through the plugin. |
+| `dns` | The `dns` hooks: Ulvo lets the plugin create and delete the DNS-01 validation records. |
+| `certificates` | The `certificates` hook: Ulvo may use certificates signed through the plugin. |
 | `ingress-policy` | `PUT`/`DELETE /ingress-policy`, `POST /client-certificates`. |
 | `firewall-sources` | `PUT`/`DELETE /firewall-sources/NAME`. |
 | `domains-read` | `GET /domains`. |
@@ -406,7 +406,7 @@ These have no hooks of their own. The plugin publishes with the plugin API
 
 Capabilities apply to the whole server in version 0.
 
-## 9. Manifest: `/podos-plugin.toml`
+## 9. Manifest: `/ulvo-plugin.toml`
 
 ```toml
 kind = "provider"                # "provider" (the default) or "proxy" (section 13)
@@ -447,14 +447,14 @@ args = [{ name = "strict", type = "bool" }]
 
 `name` is also the plugin's top-level command (section 10.1). It must not
 be a core command or a reserved word; the core refuses such a plugin at
-install. Reserved in protocol 0.1: every command of the installed Podos
+install. Reserved in protocol 0.1: every command of the installed Ulvo
 version (today `daemon`, `setup`, `login`, `logout`, `context`, `token`,
 `whoami`, `ca`, `deploy`, `ps`, `logs`, `releases`, `down`, `env`, `secret`,
 `cert`, `init`, `image`, `manifest`, `version`, `help`, `plugin`) and the
 words `build`, `run`, `exec`, `start`, `stop`, `restart`, `rollback`,
 `status`, `up`, `ui`, `volume`, `backup`, `restore`, `registry`, `node`,
 `cluster`, `namespace`, `service`, `job`, `user`, `role`, `config`,
-`upgrade`, `install`, `uninstall`, `official`, `podos`, `system`.
+`upgrade`, `install`, `uninstall`, `official`, `ulvo`, `system`.
 An action `name` matches `[a-z][a-z0-9-]{0,30}` and must not be `help`.
 
 Config field types: `string`, `int`, `bool`, `enum` (with `values`),
@@ -469,40 +469,40 @@ The web UI later builds its form from this list.
 
 | Command | What happens |
 |---|---|
-| `podos plugin install NAME` | Read the official index, pull the image by digest, read the manifest, compare it with the index entry, show the index, capabilities and `egress`, ask for approval, record digest, index and grants. The plugin starts once its required configuration is set. |
-| `podos plugin install INDEX/NAME` | The same from an index the administrator added (section 11.1). |
-| `podos plugin install IMAGE@sha256:…` | The same for a plugin outside every index. |
-| `podos plugin index add NAME URL` / `list` / `remove NAME` | Manage the other indexes (section 11.1). |
-| `podos plugin config NAME key=value …` | Validate and store; send `config-changed`. |
-| `podos plugin upgrade NAME` | Look in the index the plugin was installed from, show the old and new digest and the capability difference, ask for approval of new capabilities, start the new version, wait for `hello`, stop the old one. On failure the old version keeps running. |
-| `podos plugin disable NAME` / `enable NAME` | Stop or start the container. Applied state stays in force while disabled. |
-| `podos plugin remove NAME` | Stop the container; remove what the core applied for this plugin (ingress policy, address sets), its configuration, secrets and key-value store. Objects at the provider (DNS records) are not removed; the command says so. |
-| `podos plugin ls`, `logs NAME`, `run NAME ACTION` | Show state and status, show the log, run an action. |
+| `ulvo plugin install NAME` | Read the official index, pull the image by digest, read the manifest, compare it with the index entry, show the index, capabilities and `egress`, ask for approval, record digest, index and grants. The plugin starts once its required configuration is set. |
+| `ulvo plugin install INDEX/NAME` | The same from an index the administrator added (section 11.1). |
+| `ulvo plugin install IMAGE@sha256:…` | The same for a plugin outside every index. |
+| `ulvo plugin index add NAME URL` / `list` / `remove NAME` | Manage the other indexes (section 11.1). |
+| `ulvo plugin config NAME key=value …` | Validate and store; send `config-changed`. |
+| `ulvo plugin upgrade NAME` | Look in the index the plugin was installed from, show the old and new digest and the capability difference, ask for approval of new capabilities, start the new version, wait for `hello`, stop the old one. On failure the old version keeps running. |
+| `ulvo plugin disable NAME` / `enable NAME` | Stop or start the container. Applied state stays in force while disabled. |
+| `ulvo plugin remove NAME` | Stop the container; remove what the core applied for this plugin (ingress policy, address sets), its configuration, secrets and key-value store. Objects at the provider (DNS records) are not removed; the command says so. |
+| `ulvo plugin ls`, `logs NAME`, `run NAME ACTION` | Show state and status, show the log, run an action. |
 
 ### 10.1 Plugin commands
 
 An installed plugin's name is a top-level command:
 
 ```text
-podos cloudflare check
-podos cloudflare protect strict=true
-podos cloudflare --help
+ulvo cloudflare check
+ulvo cloudflare protect strict=true
+ulvo cloudflare --help
 ```
 
-- `podos NAME ACTION [key=value ...]` is the same call as `podos plugin run
+- `ulvo NAME ACTION [key=value ...]` is the same call as `ulvo plugin run
   NAME ACTION [key=value ...]`, with the same permission (administrator)
   and the same streamed output. The long form always works.
 - Core commands win. When the first word is a core command the CLI never
   asks the server. A plugin cannot take a core command's name (section 9),
   and the name of an installed plugin is unique on the server whatever
   index it came from: a second plugin of the same name is refused. When a
-  later Podos version adds a core command with the name of an installed
-  plugin, the core command wins, `podos plugin ls` shows a notice, and
-  the plugin is reached with `podos plugin run`.
+  later Ulvo version adds a core command with the name of an installed
+  plugin, the core command wins, `ulvo plugin ls` shows a notice, and
+  the plugin is reached with `ulvo plugin run`.
 - The server resolves the word, so the plugin commands are those of the
-  server the current context points at. `podos help` lists them under their
+  server the current context points at. `ulvo help` lists them under their
   own heading "Plugin commands" when the server answers, and only the core
-  commands otherwise. `podos NAME --help` lists the actions with the
+  commands otherwise. `ulvo NAME --help` lists the actions with the
   descriptions and arguments from the manifest.
 - A plugin adds its name and its declared actions, nothing else: no flags
   of its own, no further levels, no change to a core command.
@@ -521,7 +521,7 @@ podos cloudflare --help
       "versions": [
         {
           "version": "0.1.0",
-          "image": "ghcr.io/podos-org/plugin-cloudflare",
+          "image": "ghcr.io/ulvoio/plugin-cloudflare",
           "digest": "sha256:…",
           "protocols": ["0.4"],
           "capabilities": ["dns", "certificates", "ingress-policy", "domains-read"],
@@ -539,7 +539,7 @@ podos cloudflare --help
   the install.
 - `signatures` is reserved and must be an empty list in format 1. The
   scheme it is reserved for is minisign (Ed25519), with one public key per
-  index; the official key will be built into Podos.
+  index; the official key will be built into Ulvo.
 
 ### 11.1 Other indexes
 
@@ -547,20 +547,20 @@ The official index is built in under the name `official` and cannot be
 removed or replaced. An administrator may add others:
 
 ```text
-podos plugin index add acme https://plugins.acme.example/index.json
-podos plugin install acme/backup
+ulvo plugin index add acme https://plugins.acme.example/index.json
+ulvo plugin install acme/backup
 ```
 
 - An index name matches `[a-z][a-z0-9-]{1,30}` and is not `official`. The
   address must be `https`; redirects are followed only to `https`. The file
   is at most 4 MiB and is fetched with a 30 second limit, at install,
-  upgrade and `podos plugin index list`, never in the background.
+  upgrade and `ulvo plugin index list`, never in the background.
 - A bare `NAME` always means the official index, and `INDEX/NAME` one
-  added index. Podos never searches several indexes for a name.
+  added index. Ulvo never searches several indexes for a name.
 - Inside an index the plugin's `name` is the plain name (`backup`); it is
   also the name on the server and the top-level command. It must be free
   on the server (section 10.1).
-- The install screen names the index and its address and says that Podos
+- The install screen names the index and its address and says that Ulvo
   did not review the plugin. Capabilities are approved the same way.
 - The core records the index name and address with the plugin. An upgrade
   uses only that index. Removing an index does not remove its plugins;
@@ -614,11 +614,11 @@ features = []                   # names of section 13.12: exact, rewrite, answer
 | Reach | the internet | only the backend addresses of the table in force, and the daemon backend; the core's firewall follows the table |
 | Public ports | none | the two listeners, bound by the core and handed over as open sockets |
 | Keys | none | the private keys of the table's certificates, in memory |
-| Image | by digest from an index | by a digest built into Podos |
+| Image | by digest from an index | by a digest built into Ulvo |
 
 The rest of section 2 holds: not root, no capabilities, `no_new_privs`, a
 read-only root file system, a writable memory-backed `/tmp`, `core.sock`
-and `plugin.sock` in `PODOS_PLUGIN_DIR`, stop within 10 seconds of
+and `plugin.sock` in `ULVO_PLUGIN_DIR`, stop within 10 seconds of
 `SIGTERM`. Generated configuration and key files go to the memory-backed
 directory with mode 0600. The proxy's own management interface, if any, is
 a Unix socket inside the container; no status or admin page on any port.
@@ -678,7 +678,7 @@ reload is allowed only when the listeners or the global limits change.
 |---|---|---|
 | `operation_id` | string | as section 5 |
 | `generation` | number | increases with every table; echoed in the answer |
-| `daemon_backend` | string | `host:port` of the Podos daemon's backend listener |
+| `daemon_backend` | string | `host:port` of the Ulvo daemon's backend listener |
 | `limits.header_bytes` | number | largest request line plus headers, and the largest URI; over it the request is refused. The core sends 32768 for every proxy, and a head of about 30 KiB must be accepted. A proxy may refuse a table with less than 15360 (HAProxy does, section 14) |
 | `limits.header_timeout_seconds` | number | a client must finish its headers in this time |
 | `limits.idle_timeout_seconds` | number | idle keep-alive connection |
@@ -721,7 +721,7 @@ never touches a connection that is open. The core sends a weight other than 1
 only to a plugin that declares the feature. The pick is per request, also on
 a kept connection.
 
-### 13.6 Headers, `strip_headers` and the `podos-` rule
+### 13.6 Headers, `strip_headers` and the `ulvo-` rule
 
 Before the proxy sets any header of its own, it removes from the visitor's
 request every name in `strip_headers`, every header name that contains `_`,
@@ -737,18 +737,18 @@ and every `Hop-by-hop` header. Then it sets, on every request to a backend:
 and never a pattern: a proxy removes every name of it on EVERY listener, and
 a header that is not in the list passes, also when it starts with `cf-`. The
 core puts the names Cloudflare documents into the list (so a new name needs a
-new Podos, not a new plugin image); a proxy that cannot delete by prefix is
+new Ulvo, not a new plugin image); a proxy that cannot delete by prefix is
 therefore as strict as one that can, and the conformance suite holds both to
 the same rule. On the edge listener the names are removed AFTER the visitor
 header was read (section 13.14).
 
-A request that carries any header whose name starts with `podos-`, in any
+A request that carries any header whose name starts with `ulvo-`, in any
 case, over HTTP/1.1 or HTTP/2, is refused with 400 and reaches no backend.
 Only the proxy sets such headers, and only on a request to the daemon
-backend (`to_daemon`): `Podos-Route` (the key), `Podos-Client` (the
-visitor's address without port), `Podos-Scheme` (`http` or `https`) and
-`Podos-Request-Id` (the same value as `X-Request-Id`). A request to a
-service never carries a `Podos-*` header. No other `Podos-*` name exists.
+backend (`to_daemon`): `Ulvo-Route` (the key), `Ulvo-Client` (the
+visitor's address without port), `Ulvo-Scheme` (`http` or `https`) and
+`Ulvo-Request-Id` (the same value as `X-Request-Id`). A request to a
+service never carries an `Ulvo-*` header. No other `Ulvo-*` name exists.
 
 A request with `Upgrade` is passed only when it is exactly one `websocket`
 upgrade; any other upgrade (such as `h2c`) is refused with a 4xx answer.
@@ -911,7 +911,7 @@ table of 0.2.
 | `routes[].exact` | bool | `exact` | the route covers its own path only, with or without one trailing slash; it does not fall through to a prefix |
 | `routes[].rewrite` | string | `rewrite` | the path sent to the backend in place of the route's path; `/` strips it |
 | `routes[].answer` | `{status, location, keep_path}` | `answer` | the route's own answer instead of a backend's: a refusal (`location` empty, status 400 to 599 except 401 and 407) or a redirect (status 301, 302, 307 or 308; with `keep_path` the rest of the cleaned path and the query are appended) |
-| `routes[].response_headers` | `{set, add, remove}` | `response_headers` | changes to the answer's headers; a name of the core's closed list and any `podos-` name never appear |
+| `routes[].response_headers` | `{set, add, remove}` | `response_headers` | changes to the answer's headers; a name of the core's closed list and any `ulvo-` name never appear |
 | `routes[].no_default_headers` | list of strings | `response_headers` | lower case names the rule changed; the default security headers leave them alone |
 | `routes[].allow`, `routes[].deny` | list of CIDR | `address` | ranges, masked and with IPv4 written as IPv4, at most 32 in `allow` and at most 32 in `deny` (each list on its own); deny wins |
 | `routes[].allow_set` | bool | `address` | true with an empty `allow`: everyone is allowed |
@@ -933,12 +933,12 @@ same path. The upstream URI and a `Location` are written with one encoding
 
 1. `CONNECT` is refused with 405 on every host, before anything else. No
    backend is reached and no tunnel is opened (HTTP/1.1 and HTTP/2 alike): a
-   tunnel would carry requests that no rule, no `podos-` refusal and no
+   tunnel would carry requests that no rule, no `ulvo-` refusal and no
    `X-Forwarded-*` strip ever sees.
 2. The redirect to HTTPS and the ACME path (13.7, 13.9). The body limit is
    not here: it comes after the address check, the password and the rate
    (13.13, step 4).
-3. A request line or a header with a `podos-` name, a bad `Upgrade` (only one
+3. A request line or a header with an `ulvo-` name, a bad `Upgrade` (only one
    header line whose whole value is `websocket` passes; `websocket, h2c`, a
    second line or any other protocol is 400), a path that cannot be cleaned
    or is too long to convert (the decoded path over a third of the buffer is
@@ -966,7 +966,7 @@ guarded host is a request of the route the cleaned path chose: it is counted
 for that route and logged with the route's `id` and reason `bad_request`
 (`//admin` is a 400 of the route of `/admin`; `/admin;x`, whose segment
 `admin;x` no `/admin` rule covers, one of the route that does). An invalid
-path (it cannot be cleaned), a bad `Upgrade`, a `podos-` header and more than
+path (it cannot be cleaned), a bad `Upgrade`, an `ulvo-` header and more than
 one `Authorization` line are answered before any route is known: they have no
 route `id` and no request line, and are counted as requests no route took
 (`unrouted`). The `bad_request` reason is promised for the guarded host's
@@ -1246,17 +1246,17 @@ as written, and nothing of it reaches a backend.
    listeners); neither is ever served.
 2. **Only routes with backends.** A `to_daemon` route, a `plain_only` route
    and a route without a host answer 421 on this listener. The daemon
-   backend is never reached through it (so `Podos-Client`, `Podos-Scheme` and
-   `Podos-Route`, which go only to the daemon backend, never appear here).
+   backend is never reached through it (so `Ulvo-Client`, `Ulvo-Scheme` and
+   `Ulvo-Route`, which go only to the daemon backend, never appear here).
    **Exception (round 14d, feature `console`):** a proxy that names `console`
    serves one daemon route here: the one of key `server` whose host the core
    marks with `edge_peer` (the own domain behind Cloudflare Access). It admits
    it only from the default connection's container address (rule 1's check,
    unchanged) and sends the daemon the four headers and, beside them,
-   `Podos-Via: edge` and `Podos-Access` (the value of the one
+   `Ulvo-Via: edge` and `Ulvo-Access` (the value of the one
    `Cf-Access-Jwt-Assertion` line; two lines are a 400, none: the header is
    not sent). On every other listener and route neither header is ever sent,
-   and a visitor's `Podos-*` is still a 400. The daemon, not the proxy,
+   and a visitor's `Ulvo-*` is still a 400. The daemon, not the proxy,
    verifies the token. Section 13.16 says the rest.
 3. **The visitor header.** `edge.visitor_header` must occur exactly once, as
    one line, with one bare address: no list, no port, no brackets, no zone,
@@ -1268,10 +1268,10 @@ as written, and nothing of it reaches a backend.
    read, the visitor header itself among them when the core lists it; a name
    that is not listed passes (13.6).
 4. **The request is HTTPS.** No 308 even for a host with `redirect_https`;
-   `X-Forwarded-Proto: https`, `Podos-Scheme: https`, and HSTS as on 443.
+   `X-Forwarded-Proto: https`, `Ulvo-Scheme: https`, and HSTS as on 443.
 5. **The parser's refusals hold.** Every refusal of 13.6, 13.10 and
    section 15 applies here as on 80 and 443: ambiguous framing, `CONNECT`,
-   `podos-` names, names with an underscore, `Upgrade` other than one
+   `ulvo-` names, names with an underscore, `Upgrade` other than one
    `websocket`, an oversized head or URI. A tunnel reuses connections across
    visitors; a desync would let one visitor prefix another's request.
 6. **An edge host is a TLS host on 80 and 443.** With a stored certificate it
@@ -1306,7 +1306,7 @@ neither to a proxy that did not declare the feature; the wire stays 0.4.
    header is read before the redirect to HTTPS (a missing one is 400 there
    too). A route that goes to the daemon and a route of no host (they match
    every host: the ACME path) keep the socket's peer as the client, as
-   `X-Forwarded-For` and as `Podos-Client`, and read no visitor header.
+   `X-Forwarded-For` and as `Ulvo-Client`, and read no visitor header.
 3. **A peer outside, `lock`.** 403 with a fixed body, `reason` `origin_lock`
    in the request line (status 403, counted as answered by the proxy). The
    answer comes before the redirect to HTTPS, the password, the rules and the
@@ -1348,20 +1348,20 @@ route (`registry`, `acme`, `notice`), a `plain_only` route, a route without a
 host and a wildcard stay 421 on that listener.
 
 For such a request the daemon backend gets the four headers of today
-(`Podos-Route: server`, `Podos-Scheme: https`, `Podos-Client` the visitor's
-address, `Podos-Request-Id`) and, beside them:
+(`Ulvo-Route: server`, `Ulvo-Scheme: https`, `Ulvo-Client` the visitor's
+address, `Ulvo-Request-Id`) and, beside them:
 
-- `Podos-Via: edge`;
-- `Podos-Access`: the value of the ONE `Cf-Access-Jwt-Assertion` line, read
+- `Ulvo-Via: edge`;
+- `Ulvo-Access`: the value of the ONE `Cf-Access-Jwt-Assertion` line, read
   before `strip_headers` removes it. Two or more lines: 400, no backend is
   dialled. No line, a line that does not have the characters of a JWT
-  (`A-Za-z0-9._-`) or one over 8192 bytes: `Podos-Access` is not sent (the
+  (`A-Za-z0-9._-`) or one over 8192 bytes: `Ulvo-Access` is not sent (the
   daemon refuses or lets the webhook path through; that is its decision).
 
 On every other listener and every other route (the same host on 80 and 443,
-every other daemon route, every service) `Podos-Via` and `Podos-Access` are
+every other daemon route, every service) `Ulvo-Via` and `Ulvo-Access` are
 never sent: the proxy deletes both, whatever the client sent (a client's own
-`Podos-*` line is a 400 first). The token is in no access-log field and no
+`Ulvo-*` line is a 400 first). The token is in no access-log field and no
 error-log line. A proxy refuses the whole table when a `server` route of an
 edge host is `plain_only` or not exact, or when an edge host has two of them.
 
@@ -1370,7 +1370,7 @@ the marked host from the right peer reaches the daemon with the four headers
 and the two; from another peer 421; the same host on 443 (and on 80, where an
 edge host answers 308) reaches the daemon without the two, even when the
 client sends `Cf-Access-Jwt-Assertion`; two assertion lines 400; a client's
-`Podos-Via` or `Podos-Access` 400; an unmarked `server` host, a `registry`
+`Ulvo-Via` or `Ulvo-Access` 400; an unmarked `server` host, a `registry`
 route, the notice route and an `acme` route on the edge listener 421; a
 WebSocket upgrade on the marked host passes.
 
@@ -1389,8 +1389,8 @@ starts a fresh plugin.
 | `apply_rules` | `operation_id` is required; the same operation twice gives the same answer |
 | `routing_by_host_and_longest_path` | host, then the longest path prefix, on HTTP and HTTPS |
 | `unknown_host_404` | an unknown `Host` is 404 and reaches no backend |
-| `to_daemon_headers` | a `to_daemon` route arrives at the daemon backend with the four `Podos-*` headers and the visitor's address; a service gets none |
-| `visitor_podos_header_400` | a `Podos-*` header in any case, over HTTP/1.1, TLS and HTTP/2, is 400 |
+| `to_daemon_headers` | a `to_daemon` route arrives at the daemon backend with the four `Ulvo-*` headers and the visitor's address; a service gets none |
+| `visitor_ulvo_header_400` | an `Ulvo-*` header in any case, over HTTP/1.1, TLS and HTTP/2, is 400 |
 | `strip_headers_and_forwarded_for` | every name of `strip_headers` and every name with `_` is gone; `X-Forwarded-For` is set, not appended |
 | `request_id` | a new `X-Request-Id` for every request; the visitor's is discarded |
 | `only_websocket_upgrades` | `h2c` and other upgrades are refused; a WebSocket upgrade carries data |
@@ -1519,7 +1519,7 @@ read first, an unlisted `cf-x-new` passes everywhere),
 certificate and `redirect_https` false answers 308 to `https://HOST...` on
 port 80, never reaching a backend, while its `plain_only` route is served
 there) and
-`edge_parser_refusals_hold` (rule 5: the `podos-` names, Transfer-Encoding
+`edge_parser_refusals_hold` (rule 5: the `ulvo-` names, Transfer-Encoding
 with Content-Length (it follows the public case
 `transfer_encoding_with_content_length_refused`, and is not checked where a
 plugin lists that case in `Skip`, as HAProxy does), two `Host` headers of
@@ -1527,8 +1527,8 @@ two different values (as `doubled_host_refused`), `CONNECT`, `Upgrade: h2c`, an
 oversized URI and header, and an underscore name dropped; each request has a
 good visitor header, so the refusal is the parser's). These are the
 refusals of 13.6, 13.10 and 15 written for this listener; the other cases
-of this section run against 80 and 443 only. `Podos-Client` and
-`Podos-Scheme` on the edge cannot be observed (rule 2) and are asserted
+of this section run against 80 and 443 only. `Ulvo-Client` and
+`Ulvo-Scheme` on the edge cannot be observed (rule 2) and are asserted
 absent at a service backend.
 
 `sdktest.NewFakeEdge` is a provider (section 18) that answers from a map and
@@ -1661,7 +1661,7 @@ a revealed value is not redacted. Additive: the protocol stays 0.4.
 ```
 
 `hosts` is the FULL desired state of this connection (at most 2000 hosts); the
-instance makes the provider hold exactly these and nothing else Podos made
+instance makes the provider hold exactly these and nothing else Ulvo made
 for this server id and connection. The core sends only hosts that its project
 uses this connection for and is allowed to (the core's own rules), never the
 server's own name or the registry's. A host whose TLS mode is not `auto` is
@@ -1673,15 +1673,15 @@ when the tunnel is on): a connection is a tunnel or records, never both.
 Deadline 120 seconds. The answer:
 
 ```json
-{"hosts": [{"host": "app.example.com", "kind": "proxied", "detail": "record made by Podos"}],
+{"hosts": [{"host": "app.example.com", "kind": "proxied", "detail": "record made by Ulvo"}],
  "sources": ["173.245.48.0/20", "2400:cb00::/32"]}
 ```
 
 `console` (round 14d, additive, protocol 0.4) is in the request only for the
-default connection with the console on: `{"host": "podos.example.com",
+default connection with the console on: `{"host": "ulvo.example.com",
 "team": "name.cloudflareaccess.com", "aud": "..."}`; the host is NOT in
 `hosts`. The instance, read-only, proves that the Access application of that
-host exists with that AUD and exactly Podos' policies, and that the
+host exists with that AUD and exactly Ulvo' policies, and that the
 organization's auth domain is `team` (which must match
 `^[a-z0-9-]{1,63}\.cloudflareaccess\.com$`); it fetches the keys from
 `https://TEAM/cdn-cgi/access/certs` without ever sending its API token there;
@@ -1716,17 +1716,17 @@ token lists every record of that exact name:
 
 - No record, or only types other than A, AAAA, CNAME and NS: it makes
   `A host -> address`, `proxied: true`, `ttl: 1`, comment
-  `podos:<server id>:<connection id>:<address>` (at most 100 characters),
+  `ulvo:<server id>:<connection id>:<address>` (at most 100 characters),
   and answers `pending`; the next call answers `proxied`.
 - A record of ours (that comment for this server and connection, type A,
   content equal to the address in the comment): kept. When the request's
   address differs, content and comment are changed in one call. `proxied` is
   never written again, so a record turned grey in the dashboard stays grey.
   The answer, `proxied` or `direct`, follows the record's field, with the
-  detail "record made by Podos".
+  detail "record made by Ulvo".
 - Any other A, AAAA or CNAME of that name: never changed or deleted; the
   answer follows its `proxied` field with the detail "record not made by
-  Podos". An NS record of the name: `outside`.
+  Ulvo". An NS record of the name: `outside`.
 - A wildcard host is a record named `*.name` by the same rules. With the
   tunnel on a wildcard is `refused` ("a wildcard cannot go through the
   tunnel").
@@ -1747,10 +1747,10 @@ token lists every record of that exact name:
   certificate does not cover (two or more levels under the zone, or a
   wildcard below the first level such as `*.a.example.com`), it makes it
   `proxied: false` and answers `direct` with the detail "record made by
-  Podos, DNS only: Cloudflare's free certificate does not cover this name".
+  Ulvo, DNS only: Cloudflare's free certificate does not cover this name".
   `*.example.com` stays proxied. A record that exists is read as it is.
 - Without an address, every host is `outside` with the detail "this
-  connection has no address: run podos cloudflare connect again" (never
+  connection has no address: run ulvo cloudflare connect again" (never
   `refused`: a refusal holds the host and a working host would lose its
   renewals).
 - Once per zone and call it reads `GET /zones/ID/settings/ssl` and never sets

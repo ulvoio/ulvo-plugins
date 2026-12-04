@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // syncBuffer is a log sink that is safe to write and read concurrently.

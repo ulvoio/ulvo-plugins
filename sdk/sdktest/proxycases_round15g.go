@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The case of round 15g (PROTOCOL.md 13.5, "weights"): a plugin that declares

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The fix round of 15f-1 on the real nginx: a zone that is too small (S7), what
@@ -219,7 +219,7 @@ func TestControlSocketIsPrivate(t *testing.T) {
 // the visitor.
 func TestAccelHeadersAreNotPassedOn(t *testing.T) {
 	nginxPaths(t)
-	bk := newBackend("a", map[string]string{"X-Accel-Redirect": "/.podos-act/403", "X-Accel-Buffering": "no",
+	bk := newBackend("a", map[string]string{"X-Accel-Redirect": "/.ulvo-act/403", "X-Accel-Buffering": "no",
 		"X-Accel-Expires": "5", "X-Accel-Limit-Rate": "10", "X-Accel-Charset": "koi8-r"})
 	defer bk.srv.Close()
 	addr := strings.TrimPrefix(bk.srv.URL, "http://")

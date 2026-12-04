@@ -43,10 +43,10 @@ func ParseSize(s string) (int64, error) {
 }
 
 // ClosedHeader reports whether a response header name is refused: it is on
-// [ClosedResponseHeaders] or starts with "podos-" (any case).
+// [ClosedResponseHeaders] or starts with "ulvo-" (any case).
 func ClosedHeader(name string) bool {
 	l := strings.ToLower(name)
-	return strings.HasPrefix(l, "podos-") || slices.Contains(ClosedResponseHeaders, l)
+	return strings.HasPrefix(l, "ulvo-") || slices.Contains(ClosedResponseHeaders, l)
 }
 
 // WireBytes is the length the caps count for one rule: the bytes of its JSON

@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/h1"
+	"github.com/ulvoio/ulvo-plugins/internal/h1"
 )
 
 // defaultCallTimeout bounds a Client call whose context has no earlier
@@ -28,7 +28,7 @@ func validKey(s string) bool { return keyPattern.MatchString(s) }
 // Client calls the plugin API of the core over core.sock. A plugin gets its
 // Client from ClientFrom(ctx) inside a handler. It is safe for concurrent
 // use. When the context of a call carries a request id (inside a hook
-// handler it does), the call sends it back in Podos-Request-Id.
+// handler it does), the call sends it back in Ulvo-Request-Id.
 type Client struct {
 	h1      *h1.Client
 	timeout time.Duration
@@ -99,7 +99,7 @@ func (c *Client) DeleteIngressPolicy(ctx context.Context) error {
 	return c.do(ctx, h1.MethodDelete, "/ingress-policy", nil, nil)
 }
 
-// NewClientCertificate asks for a client certificate from the Podos internal
+// NewClientCertificate asks for a client certificate from the Ulvo internal
 // CA (POST /client-certificates). The answer holds a private key: do not log
 // it.
 func (c *Client) NewClientCertificate(ctx context.Context, req ClientCertificateRequest) (ClientCertificate, error) {

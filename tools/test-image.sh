@@ -3,7 +3,7 @@
 # proxy of its built image: the Go test binaries are compiled on the runner for
 # the image's architecture (static, no cgo) and started INSIDE a container of
 # the image, as the image's own unprivileged user, read-only, no capability, no
-# network. The tests start the proxy binary of that image (PODOS_PROXY_BIN).
+# network. The tests start the proxy binary of that image (ULVO_PROXY_BIN).
 #
 #   tools/test-image.sh <proxy-dir> <amd64|arm64> <image> [<proxy-binary-in-image>]
 #
@@ -35,7 +35,7 @@ run='Conformance|Hardening'
 # The proxy hands its request lines to the adapter as Unix datagrams, and the
 # kernel queues at most net.unix.max_dgram_qlen of them; the rest the proxy
 # drops (lines_lost). The core raises it to 2048 in the proxy's namespace
-# (podos internal/network proxyrules.go); the new namespace of `--network
+# (ulvo internal/network proxyrules.go); the new namespace of `--network
 # none` has the kernel's default of 10, which a short stall of the adapter
 # overruns (the HAProxy case access_mode_off_and_errors lost lines on amd64).
 # The container gets the value the plugin gets in production.
@@ -63,7 +63,7 @@ for pkg in ${pkgs}; do
     --sysctl "net.unix.max_dgram_qlen=${qlen}" \
     --pids-limit 512 --memory 1g \
     -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
-    -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=${exe}" \
+    -e "ULVO_PROXY_BIN=${bin}" -e "ULVO_PROXY_EXE=${exe}" \
     --entrypoint "/t/${name}.test" "${image}" \
     -test.run "${run}" -test.v -test.count=1 -test.timeout 20m > "${out}/one.log" 2>&1 || status=1
   cat "${out}/one.log"
@@ -77,13 +77,13 @@ echo "test-image: ${ran} Conformance/Hardening test(s) passed on ${arch}"
 # The fault cases (a failed auth write, lost counters, a throwing script) need
 # the hooks of a test build; the image's adapter is a product build and has
 # none, so above they skipped. They run here ONCE, against an adapter built
-# with -tags podostest and started in the same container with the same proxy
+# with -tags ulvotest and started in the same container with the same proxy
 # binary of the image. Each must pass, not skip: a plugin that lost its hooks
 # fails here. The image itself is never built with the tag (the test
 # TestHardeningNoFaultHooksInTheImage, run above, reads the adapter's build
 # information).
 hooks=${dir}-hooks
-CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -tags podostest -o "${out}/${hooks}" "./${dir}/cmd/${dir}"
+CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -tags ulvotest -o "${out}/${hooks}" "./${dir}/cmd/${dir}"
 faults='rules2_auth_write_fails rules2_in_flight_lost rules2_script_failure_closes rules2_secrets_never_logged'
 pattern=$(printf '%s' "${faults}" | tr ' ' '|')
 : > "${out}/log2"
@@ -97,7 +97,7 @@ for pkg in ${pkgs}; do
     --sysctl "net.unix.max_dgram_qlen=${qlen}" \
     --pids-limit 512 --memory 1g \
     -v "${out}:/t:ro" -v "${root}:/src:ro" -w "/src/${rel}" \
-    -e "PODOS_PROXY_BIN=${bin}" -e "PODOS_PROXY_EXE=/t/${hooks}" -e PODOS_EXPECT_HOOKS=1 \
+    -e "ULVO_PROXY_BIN=${bin}" -e "ULVO_PROXY_EXE=/t/${hooks}" -e ULVO_EXPECT_HOOKS=1 \
     --entrypoint "/t/${name}.test" "${image}" \
     -test.run "Conformance/rules2/(${pattern})\$|HardeningNoFaultHooks" -test.v -test.count=1 -test.timeout 10m > "${out}/one.log" 2>&1 || status=1
   cat "${out}/one.log"

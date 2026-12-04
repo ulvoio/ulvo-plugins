@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// podosLua is the one fixed Lua file of the configuration (written beside the
+// ulvoLua is the one fixed Lua file of the configuration (written beside the
 // maps, loaded by `lua-load`). Matching, the cleaned path, rewrite and the
 // limits are plain HAProxy configuration; Lua does only what a configuration
 // written once cannot: a header NAME and a status that come from a map record,
@@ -26,7 +26,7 @@ import (
 // action fails, which for a gate is a pass. So every action that must not fail
 // open does its work first and sets a marker variable as its LAST statement
 // (txn.ok for the gate, txn.hok for the headers); the configuration answers 503
-// when the record's variable is there and the marker is not. podos_answer ends
+// when the record's variable is there and the marker is not. ulvo_answer ends
 // the transaction itself, so its failure is "the rule after it was reached".
 // Anything unexpected is an error() here: a record that does not parse, a peer
 // that is not an address, a missing variable.
@@ -35,9 +35,9 @@ const luaCacheBytes = 262144
 // luaMaxMemMiB is tune.lua.maxmem. See TestLuaMemoryAtTheCaps for the numbers.
 const luaMaxMemMiB = 4
 
-var podosLua = strings.Replace(podosLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(podosLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + testLuaExtra // lua2.go: round 15f-2
+var ulvoLua = strings.Replace(ulvoLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(ulvoLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + testLuaExtra // lua2.go: round 15f-2
 
-const podosLuaSrc = `local CACHE_BYTES = @CACHE_BYTES@
+const ulvoLuaSrc = `local CACHE_BYTES = @CACHE_BYTES@
 
 local function unpct(s)
   return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
@@ -53,7 +53,7 @@ end
 local function memo(parse)
   local cache, used = {}, 0
   return function(key)
-    if type(key) ~= "string" then error("podos: no record") end
+    if type(key) ~= "string" then error("ulvo: no record") end
     local v = cache[key]
     if v ~= nil then return v end
     local cost
@@ -75,7 +75,7 @@ local function ranges(s)
     for _, item in ipairs(split(s, ",")) do
       local h, b = item:match("^(%x+)/(%d+)$")
       b = tonumber(b)
-      if not h or (#h ~= 8 and #h ~= 32) or b > #h * 4 then error("podos: bad range") end
+      if not h or (#h ~= 8 and #h ~= 32) or b > #h * 4 then error("ulvo: bad range") end
       t[#t + 1] = { h:upper(), b }
     end
   end
@@ -84,7 +84,7 @@ end
 
 local addrs = memo(function(rec)
   local f = split(rec, ";")
-  if #f ~= 3 then error("podos: bad address record") end
+  if #f ~= 3 then error("ulvo: bad address record") end
   local a = { allow = ranges(f[2]), deny = ranges(f[3]) }
   return a, 2 * #rec + UNIT * (#a.allow + #a.deny + 1)
 end)
@@ -111,17 +111,17 @@ end
 -- an error (the rule is then not decided: 503), never "not in any range".
 local function peer_of(txn)
   local p = txn:get_var("txn.pr")
-  if type(p) ~= "string" then error("podos: no peer") end
+  if type(p) ~= "string" then error("ulvo: no peer") end
   p = p:upper()
   if #p == 32 and p:sub(1, 24) == "00000000000000000000FFFF" then p = p:sub(25) end
-  if #p ~= 8 and #p ~= 32 or p:find("%X") then error("podos: peer is no address") end
+  if #p ~= 8 and #p ~= 32 or p:find("%X") then error("ulvo: peer is no address") end
   return p
 end
 
 local hdrs = memo(function(rec)
   local t = { set = {}, add = {}, rem = {} }
   local items = rec:match("^[^;]*;(.*)$")
-  if not items then error("podos: bad header record") end
+  if not items then error("ulvo: bad header record") end
   if items ~= "" then
     for _, it in ipairs(split(items, ",")) do
       local kind, rest = it:sub(1, 1), it:sub(2)
@@ -130,7 +130,7 @@ local hdrs = memo(function(rec)
       if kind == "s" then t.set[#t.set + 1] = { name, value }
       elseif kind == "a" then t.add[#t.add + 1] = { name, value }
       elseif kind == "r" then t.rem[#t.rem + 1] = name
-      else error("podos: bad header item") end
+      else error("ulvo: bad header item") end
     end
   end
   return t, 2 * #rec + UNIT * (#t.set + #t.add + #t.rem + 1)
@@ -138,12 +138,12 @@ end)
 
 local answers = memo(function(rec)
   local f = split(rec, ";")
-  if #f ~= 7 or not tonumber(f[1]) then error("podos: bad answer record") end
+  if #f ~= 7 or not tonumber(f[1]) then error("ulvo: bad answer record") end
   return { status = tonumber(f[1]), keep = f[2] == "1", plen = tonumber(f[3]) or 0, phrase = unpct(f[4]),
            loc = unpct(f[5]), origin = unpct(f[6]), path = unpct(f[7]) }, 2 * #rec + UNIT
 end)
 
-core.register_action("podos_gate", { "http-req" }, function(txn)
+core.register_action("ulvo_gate", { "http-req" }, function(txn)
   local a = addrs(txn:get_var("txn.ac"))
   local peer = peer_of(txn)
   local ok = true
@@ -164,7 +164,7 @@ core.register_action("podos_gate", { "http-req" }, function(txn)
   txn:done(r)
 end)
 
-core.register_action("podos_answer", { "http-req" }, function(txn)
+core.register_action("ulvo_answer", { "http-req" }, function(txn)
   local a = answers(txn:get_var("txn.an"))
   local r = txn:reply()
   r:set_status(a.status, a.phrase ~= "" and a.phrase or nil)
@@ -225,7 +225,7 @@ core.register_action("podos_answer", { "http-req" }, function(txn)
   txn:done(r)
 end)
 
-core.register_action("podos_headers", { "http-res" }, function(txn)
+core.register_action("ulvo_headers", { "http-res" }, function(txn)
   local h = hdrs(txn:get_var("txn.hd"))
   for _, n in ipairs(h.rem) do txn.http:res_del_header(n) end
   for _, kv in ipairs(h.set) do txn.http:res_set_header(kv[1], kv[2]) end

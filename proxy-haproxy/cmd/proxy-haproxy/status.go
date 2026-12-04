@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-2: the counters of the status answer (PROTOCOL.md 13.13).
@@ -46,7 +46,7 @@ func (l *reloadLog) trim(now time.Time) []time.Time {
 	return keep
 }
 
-// luaStats are the counters of the script (`podos stats` on the runtime socket).
+// luaStats are the counters of the script (`ulvo stats` on the runtime socket).
 type luaStats struct{ Fail, CookieRemoved, CookieFailed int64 }
 
 func (a luaStats) plus(b luaStats) luaStats {
@@ -61,7 +61,7 @@ func parseLuaStats(reply string) (luaStats, error) {
 		k, v, ok := strings.Cut(f, "=")
 		x, err := strconv.ParseInt(v, 10, 64)
 		if !ok || err != nil || x < 0 {
-			return luaStats{}, fmt.Errorf("podos stats: unexpected answer")
+			return luaStats{}, fmt.Errorf("ulvo stats: unexpected answer")
 		}
 		switch k {
 		case "fail":
@@ -76,7 +76,7 @@ func parseLuaStats(reply string) (luaStats, error) {
 		n++
 	}
 	if n != 3 {
-		return luaStats{}, fmt.Errorf("podos stats: unexpected answer")
+		return luaStats{}, fmt.Errorf("ulvo stats: unexpected answer")
 	}
 	return s, nil
 }
@@ -86,7 +86,7 @@ func parseLuaStats(reply string) (luaStats, error) {
 func (p *proxy) readLua() luaStats {
 	p.luaMu.Lock()
 	defer p.luaMu.Unlock()
-	if reply, err := p.rc.do("podos stats", "", 4<<10); err == nil {
+	if reply, err := p.rc.do("ulvo stats", "", 4<<10); err == nil {
 		if s, err := parseLuaStats(reply); err == nil {
 			p.luaSeen = s
 		}
@@ -110,7 +110,7 @@ func (p *proxy) noteReload() {
 var zoneNames = []string{"authfail", "authfail48", "rate", "busy"}
 
 // zoneLog keeps what the script counted of the requests a stick table had no
-// entry for (podos_zone: every entry held by a live stream, so the request was
+// entry for (ulvo_zone: every entry held by a live stream, so the request was
 // refused with a 503 or, for the lock's counter, counted by nobody). The counts
 // are of the running process; a reload starts the next at zero, so the ones
 // before it are folded into base. reported is the total at the last status.
@@ -125,7 +125,7 @@ type zoneLog struct {
 // read takes the running process's counts; the last reading stands when the
 // read fails.
 func (z *zoneLog) read(p *proxy) {
-	reply, err := p.rc.do("podos zones", "", 4<<10)
+	reply, err := p.rc.do("ulvo zones", "", 4<<10)
 	if err != nil {
 		return
 	}

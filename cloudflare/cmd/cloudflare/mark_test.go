@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // hello feeds the plugin a configuration as the core would: the settings and,
@@ -42,7 +42,7 @@ func TestStoredIdOfATunnelWithAnotherNameIsNeverWrittenOrDeleted(t *testing.T) {
 	if _, _, err := e.action("connect"); err != nil {
 		t.Fatal(err)
 	}
-	foreign := e.fake.AddTunnel("acct1", "podos-"+otherServer+"-project-shop")
+	foreign := e.fake.AddTunnel("acct1", "ulvo-"+otherServer+"-project-shop")
 	// After a restore the stored id may be the live server's tunnel.
 	e.hello(map[string]any{"tunnel": "on", "account_id": "acct1", "tunnel_id": foreign.ID}, "")
 	e.fake.ResetCalls()
@@ -67,7 +67,7 @@ func TestStoredIdOfATunnelWithAnotherNameIsNeverWrittenOrDeleted(t *testing.T) {
 
 func TestDisconnectWithAForeignStoredIdDeletesNothingAndEndsClean(t *testing.T) {
 	e := newEnv(t, envOpts{})
-	foreign := e.fake.AddTunnel("acct1", "podos-"+otherServer+"-project-shop")
+	foreign := e.fake.AddTunnel("acct1", "ulvo-"+otherServer+"-project-shop")
 	e.hello(map[string]any{"tunnel": "on", "account_id": "acct1", "tunnel_id": foreign.ID}, "")
 	e.fake.ResetCalls()
 	lines, _, err := e.action("disconnect")

@@ -1,4 +1,4 @@
-// Package sdktest is a fake Podos core for plugin tests. It serves the plugin
+// Package sdktest is a fake Ulvo core for plugin tests. It serves the plugin
 // API (protocol section 6) on a temporary core.sock, enforces capabilities
 // and the validation rules of the specification, lets a test call every hook
 // of a running plugin, and shows what the plugin published. RunConformance
@@ -31,7 +31,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // ConfigField is a manifest configuration field, as far as the tests need it.
@@ -40,7 +40,7 @@ type ConfigField struct {
 	Type string // string, int, bool, enum, secret, string-list, cidr-list
 }
 
-// Manifest holds the data of podos-plugin.toml that the fake core checks in
+// Manifest holds the data of ulvo-plugin.toml that the fake core checks in
 // hello. The SDK does not parse the TOML file; keep this in step with it.
 type Manifest struct {
 	Name            string
@@ -91,7 +91,7 @@ type Options struct {
 type Request struct {
 	Method    string
 	Path      string // without the /plugin/v0 prefix
-	RequestID string // the Podos-Request-Id header
+	RequestID string // the Ulvo-Request-Id header
 }
 
 // Core is the fake core. Create it with NewCore.
@@ -191,7 +191,7 @@ func shortTempDir(t testing.TB) string {
 	return dir
 }
 
-// Dir is the plugin directory (PODOS_PLUGIN_DIR) of this core.
+// Dir is the plugin directory (ULVO_PLUGIN_DIR) of this core.
 func (c *Core) Dir() string { return c.dir }
 
 // Options returns the options the core was created with.
@@ -527,7 +527,7 @@ func (c *Core) hello(w http.ResponseWriter, body []byte) {
 	}{
 		Protocol: best, Capabilities: granted,
 		configAnswer: configAnswer{Config: c.config, SecretFields: m.secretFields(), ConfigVersion: c.version},
-		Server:       sdk.ServerInfo{PodosVersion: "0.1.0-test", TickSeconds: c.opts.TickSeconds},
+		Server:       sdk.ServerInfo{UlvoVersion: "0.1.0-test", TickSeconds: c.opts.TickSeconds},
 	}
 	if resp.Capabilities == nil {
 		resp.Capabilities = []string{}

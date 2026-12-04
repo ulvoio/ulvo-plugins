@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The Meter counts every request line the adapter reads, before any bound,

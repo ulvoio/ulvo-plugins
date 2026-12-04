@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
-const consoleHost = "podos.example.com"
+const consoleHost = "ulvo.example.com"
 
 type actResult struct {
 	lines  []string
@@ -58,7 +58,7 @@ func (e *env) act(name string, args map[string]string) actResult {
 
 func (e *env) tunnelIDOf() string {
 	for _, tn := range e.fake.Tunnels() {
-		if strings.HasPrefix(tn.Name, "podos-"+testServerID+"-") {
+		if strings.HasPrefix(tn.Name, "ulvo-"+testServerID+"-") {
 			return tn.ID
 		}
 	}
@@ -116,7 +116,7 @@ func (e *env) mustOn(emails string, extra ...string) actResult {
 }
 
 func (e *env) want() *sdk.ConsoleWant {
-	return &sdk.ConsoleWant{Host: consoleHost, Team: e.fake.AccessTeam(), Aud: e.fake.AppAud("podos-" + testServerID + "-console")}
+	return &sdk.ConsoleWant{Host: consoleHost, Team: e.fake.AccessTeam(), Aud: e.fake.AppAud("ulvo-" + testServerID + "-console")}
 }
 
 func (e *env) convergeWith(c *sdk.ConsoleWant, hosts ...string) sdk.EdgeResponse {
@@ -155,14 +155,14 @@ func TestConsoleOnTwice(t *testing.T) {
 	r1 := e.mustOn("Me@Example.com, you@example.com")
 	t.Logf("first:\n%s", r1.text())
 	for _, w := range []string{"organization: acme.cloudflareaccess.com", "identity provider: one-time PIN, made",
-		"policy podos-" + testServerID + "-people: made", "policy podos-" + testServerID + "-hooks: made",
-		"application podos-" + testServerID + "-hooks: made (podos.example.com/hooks/git)",
-		"application podos-" + testServerID + "-console: made (podos.example.com)"} {
+		"policy ulvo-" + testServerID + "-people: made", "policy ulvo-" + testServerID + "-hooks: made",
+		"application ulvo-" + testServerID + "-hooks: made (ulvo.example.com/hooks/git)",
+		"application ulvo-" + testServerID + "-console: made (ulvo.example.com)"} {
 		if !strings.Contains(r1.text(), w) {
 			t.Errorf("first run lacks %q", w)
 		}
 	}
-	if r1.set["access_team"] != "acme.cloudflareaccess.com" || r1.set["access_aud"] != e.fake.AppAud("podos-"+testServerID+"-console") || r1.set["access_aud"] == "" || r1.set["access_cli_id"] != "" {
+	if r1.set["access_team"] != "acme.cloudflareaccess.com" || r1.set["access_aud"] != e.fake.AppAud("ulvo-"+testServerID+"-console") || r1.set["access_aud"] == "" || r1.set["access_cli_id"] != "" {
 		t.Fatalf("set: %v", r1.set)
 	}
 	if len(r1.reveal) != 0 {
@@ -196,7 +196,7 @@ func TestConsoleEmailsChanged(t *testing.T) {
 	e := newConsoleEnv(t)
 	e.mustOn("a@example.com")
 	r := e.mustOn("b@example.com,c@example.com")
-	if !strings.Contains(r.text(), "policy podos-"+testServerID+"-people: updated") {
+	if !strings.Contains(r.text(), "policy ulvo-"+testServerID+"-people: updated") {
 		t.Fatalf("the policy was not updated:\n%s", r.text())
 	}
 	pol := toJSON(e.fake.AccessPolicies())
@@ -215,7 +215,7 @@ func TestConsoleEmailsChanged(t *testing.T) {
 
 func TestConsoleServiceToken(t *testing.T) {
 	e := newConsoleEnv(t)
-	cliName := "podos-" + testServerID + "-cli"
+	cliName := "ulvo-" + testServerID + "-cli"
 	r := e.mustOn("me@example.com", "cli", "on")
 	t.Logf("cli on:\n%s", r.text())
 	id, secret := r.reveal["access_id"], r.reveal["access_secret"]
@@ -330,7 +330,7 @@ func TestConsoleConvergeOrderAndProof(t *testing.T) {
 // deviations: each makes the proof fail; the route and the record of the host
 // are removed, and `on` again brings it back.
 func TestConsoleProofDeviations(t *testing.T) {
-	app := "podos-" + testServerID + "-console"
+	app := "ulvo-" + testServerID + "-console"
 	cases := []struct {
 		name string
 		do   func(e *env, w *sdk.ConsoleWant)
@@ -368,7 +368,7 @@ func TestConsoleProofDeviations(t *testing.T) {
 			e.p.mu.Unlock()
 			res := e.convergeWith(w)
 			a := res.Console
-			if a == nil || a.Kind != sdk.EdgeKindRefused || !strings.HasSuffix(a.Detail, "run 'podos cloudflare console on' again") || len(a.Keys) != 0 {
+			if a == nil || a.Kind != sdk.EdgeKindRefused || !strings.HasSuffix(a.Detail, "run 'ulvo cloudflare console on' again") || len(a.Keys) != 0 {
 				t.Fatalf("answer: %+v", a)
 			}
 			if len(e.routes()) != 0 || e.hasRecord(consoleHost) {
@@ -394,7 +394,7 @@ func TestConsoleProofDeviations(t *testing.T) {
 
 func policyID(e *env, kind string) string {
 	for _, p := range e.fake.AccessPolicies() {
-		if p["name"] == "podos-"+testServerID+"-"+kind {
+		if p["name"] == "ulvo-"+testServerID+"-"+kind {
 			return p["id"].(string)
 		}
 	}

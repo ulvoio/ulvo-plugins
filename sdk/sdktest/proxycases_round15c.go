@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // caseHeadWithinLimit: with header_bytes at 32768 (the value of every proxy), a

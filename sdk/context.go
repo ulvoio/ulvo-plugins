@@ -15,7 +15,7 @@ const (
 )
 
 // HelloFrom returns the core's answer to hello: the protocol chosen, the
-// granted capabilities, server.tick_seconds and server.podos_version. It is
+// granted capabilities, server.tick_seconds and server.ulvo_version. It is
 // available in every handler (the ConfigChanged call that follows hello
 // included). Its Config is the configuration at hello time; later changes
 // arrive through ConfigChanged. ok is false outside a handler.
@@ -24,7 +24,7 @@ func HelloFrom(ctx context.Context) (resp HelloResponse, ok bool) {
 	return resp, ok
 }
 
-// WithRequestID returns a context that carries a Podos-Request-Id. Client
+// WithRequestID returns a context that carries an Ulvo-Request-Id. Client
 // calls made with it send the id back.
 func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, keyRequestID, id)

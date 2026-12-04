@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func testRecord(id string) sdk.ProxyAuthRecord {
@@ -144,7 +144,7 @@ func TestReqHeaderPlan(t *testing.T) {
 
 func TestStatusCounters(t *testing.T) {
 	var c StatusCounters
-	if !c.Scan("2026/01/01 [error] podos-js-fail something") || !c.Scan("podos-lua-fail x") || c.Scan("an ordinary line") {
+	if !c.Scan("2026/01/01 [error] ulvo-js-fail something") || !c.Scan("ulvo-lua-fail x") || c.Scan("an ordinary line") {
 		t.Errorf("Scan did not tell the markers")
 	}
 	c.Evictions(3)

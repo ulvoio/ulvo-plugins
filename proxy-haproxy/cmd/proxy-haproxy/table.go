@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // equalWeights sets every weight to 1 when they are all the same: the same
@@ -68,8 +68,8 @@ var (
 var ours = map[string]bool{
 	"host": true, "x-forwarded-for": true, "x-forwarded-proto": true, "x-forwarded-host": true,
 	"x-request-id": true, "upgrade": true, "connection": true,
-	"podos-route": true, "podos-client": true, "podos-scheme": true, "podos-request-id": true,
-	"podos-via": true, "podos-access": true,
+	"ulvo-route": true, "ulvo-client": true, "ulvo-scheme": true, "ulvo-request-id": true,
+	"ulvo-via": true, "ulvo-access": true,
 }
 
 var daemonKeys = map[string]bool{sdk.DaemonServer: true, sdk.DaemonRegistry: true, sdk.DaemonACME: true, sdk.DaemonNotice: true}
@@ -232,14 +232,14 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		if !headerName.MatchString(n) {
 			return nil, fmt.Errorf("strip_headers: %q is not a header name", n)
 		}
-		if !ours[n] && !strings.HasPrefix(n, "podos-") && !slices.Contains(m.Strip, n) {
+		if !ours[n] && !strings.HasPrefix(n, "ulvo-") && !slices.Contains(m.Strip, n) {
 			m.Strip = append(m.Strip, n)
 		}
 	}
 	slices.Sort(m.Strip)
 	if t.Edge != nil {
 		n := strings.ToLower(t.Edge.VisitorHeader)
-		if !headerName.MatchString(n) || ours[n] || strings.HasPrefix(n, "podos-") {
+		if !headerName.MatchString(n) || ours[n] || strings.HasPrefix(n, "ulvo-") {
 			return nil, fmt.Errorf("edge.visitor_header: %q is not usable", n)
 		}
 		m.EdgeHeader = n

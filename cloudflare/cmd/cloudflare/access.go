@@ -16,7 +16,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
@@ -218,7 +218,7 @@ func (c *plainClient) get(ctx context.Context, u string, limit int) ([]byte, err
 		return nil, fmt.Errorf("access keys: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "podos-cloudflare")
+	req.Header.Set("User-Agent", "ulvo-cloudflare")
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		if ue, ok := err.(*url.Error); ok {

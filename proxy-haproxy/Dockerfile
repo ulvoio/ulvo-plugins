@@ -1,4 +1,4 @@
-# Build context: the root of podos-plugins.
+# Build context: the root of ulvo-plugins.
 #   buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=proxy-haproxy \
 #     --opt filename=Dockerfile --output type=oci,dest=proxy-haproxy.oci.tar
 # Both base images are pinned by digest; proxy-haproxy/UPSTREAM names the
@@ -41,6 +41,6 @@ FROM scratch
 COPY --from=upstream /out/ /
 COPY proxy-haproxy/licenses/ /usr/share/licenses/
 COPY --from=build /out/proxy-haproxy /usr/local/bin/proxy-haproxy
-COPY proxy-haproxy/podos-plugin.toml /podos-plugin.toml
+COPY proxy-haproxy/ulvo-plugin.toml /ulvo-plugin.toml
 USER 101:101
 ENTRYPOINT ["/usr/local/bin/proxy-haproxy"]

@@ -19,7 +19,7 @@ func TestFilterKeys(t *testing.T) {
 		"abcdef",
 		"-----END PRIVATE KEY-----",
 		"2026/01/01 [emerg] cannot load -----BEGIN EC PRIVATE KEY----- x -----END EC PRIVATE KEY-----",
-		"2026/01/01 10:00:00 [warn] 12#12: *5 js: podos-busy, client: 1.2.3.4",
+		"2026/01/01 10:00:00 [warn] 12#12: *5 js: ulvo-busy, client: 1.2.3.4",
 		`2026/01/01 10:00:00 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: error:0480006C:PEM routines::no start line:Expecting: TRUSTED CERTIFICATE) while SSL handshaking, client: 127.0.0.1, server: 127.0.0.1:443`,
 		`2026/01/01 10:00:00 [error] 7#7: *9 cannot load certificate "data:": PEM_read_bio_X509_AUX() failed (SSL: another reason)`,
 		"2026/01/01 [warn] two",

@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 // Round 15f-2, drill fix, finding 4: the rate table of nginx under a flood of
@@ -48,8 +48,8 @@ func zoneStats(t *testing.T, work string) map[string]struct{ Items, Capacity, Fr
 }
 
 func TestLocalRateTableCapacityAndStatus(t *testing.T) {
-	if testing.Short() || os.Getenv("PODOS_ZONECAP") == "" {
-		t.Skip("PODOS_ZONECAP is not set (a measurement: 150,000 requests)")
+	if testing.Short() || os.Getenv("ULVO_ZONECAP") == "" {
+		t.Skip("ULVO_ZONECAP is not set (a measurement: 150,000 requests)")
 	}
 	tg := target(t)
 	core := sdktest.NewCore(t, sdktest.Options{Manifest: tg.Manifest})
@@ -135,7 +135,7 @@ func TestLocalRateTableCapacityAndStatus(t *testing.T) {
 	t.Logf("answered 200: %d of %d", ok.Load(), clients)
 	status("after")
 	status("again")
-	if os.Getenv("PODOS_ZONECAP") == "long" {
+	if os.Getenv("ULVO_ZONECAP") == "long" {
 		time.Sleep(135 * time.Second) // rate_m entries expire after 120 s
 		status("expired")
 		status("expired2")

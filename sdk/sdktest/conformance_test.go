@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 // faults are deliberate violations of the conformance rules. Each one must
@@ -37,7 +37,7 @@ type faults struct {
 	cleanupAll          bool   // cleanup removes every value of the name
 	cleanupNoZoneFails  bool   // cleanup of a name in no zone is an error
 	noNotApplicable     bool   // a name in no zone is accepted
-	cleanupUnmarked     bool   // cleanup removes a record Podos did not make
+	cleanupUnmarked     bool   // cleanup removes a record Ulvo did not make
 	signsAnyName        bool   // certificates/sign signs a host in no zone
 	signFailsOnRepeat   bool   // certificates/sign fails when repeated
 	configFailsOnRepeat bool   // config-changed with the same version fails
@@ -351,7 +351,7 @@ func TestConformanceCatchesViolations(t *testing.T) {
 		{"cleanup removes every value", faults{cleanupAll: true}, []string{"dns/cleanup_removes"}, []string{"dns/cleanup_removes_exactly_this_value_and_missing_succeeds"}},
 		{"cleanup in no zone fails", faults{cleanupNoZoneFails: true}, []string{"dns/cleanup_in_no_zone"}, []string{"dns/cleanup_in_no_zone_succeeds"}},
 		{"a name in no zone is accepted", faults{noNotApplicable: true}, []string{"dns/name_in_no_zone"}, []string{"dns/name_in_no_zone_is_not_applicable"}},
-		{"cleanup removes a record Podos did not make", faults{cleanupUnmarked: true}, []string{"dns/cleanup_leaves_unmarked"}, []string{"dns/cleanup_leaves_unmarked_records_alone"}},
+		{"cleanup removes a record Ulvo did not make", faults{cleanupUnmarked: true}, []string{"dns/cleanup_leaves_unmarked"}, []string{"dns/cleanup_leaves_unmarked_records_alone"}},
 		{"sign signs a name in no zone", faults{signsAnyName: true}, []string{"certificates/sign_refuses_a_name"}, []string{"certificates/sign_refuses_a_name_it_does_not_serve"}},
 		{"sign fails on repeat", faults{signFailsOnRepeat: true}, []string{"certificates/sign_and_repeat"}, []string{"certificates/sign_and_repeat"}},
 		{"config-changed fails on repeat", faults{configFailsOnRepeat: true}, []string{"general_hooks_repeat"}, []string{"general_hooks_repeat"}},

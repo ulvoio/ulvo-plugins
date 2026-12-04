@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
 )
 
 // The timeout tier of a request: a route has the 3600 s tier only with
@@ -66,7 +66,7 @@ func TestConfigTierLocationsCarryTheirTimeout(t *testing.T) {
 	}
 	for bi := range bodyTiers {
 		for ti, ts := range timeTiers {
-			loc := "location = /.podos-tier/" + itoa(bi) + "_" + itoa(ti) + " {"
+			loc := "location = /.ulvo-tier/" + itoa(bi) + "_" + itoa(ti) + " {"
 			i := strings.Index(conf, loc)
 			if i < 0 {
 				t.Fatalf("no %s", loc)

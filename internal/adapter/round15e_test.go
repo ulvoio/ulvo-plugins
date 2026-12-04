@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func TestCutAndCleanText(t *testing.T) {
@@ -321,7 +321,7 @@ func TestFilterKeysDropsEveryClientLine(t *testing.T) {
 		`2026/11/30 10:00:00 [info] 12#12: *2 something, client: 203.0.113.9, server: _`,
 		`2026/11/30 10:00:01 [warn] 12#12: an ordinary line`,
 		`2026/11/30 10:00:02 [warn] 12#12: *3 send() to syslog failed (11: x), client: 203.0.113.9, server: _, request: "GET / HTTP/1.1"`,
-		`2026/11/30 10:00:03 [notice] 12#12: js: podos-busy, client: 203.0.113.9, server: _`,
+		`2026/11/30 10:00:03 [notice] 12#12: js: ulvo-busy, client: 203.0.113.9, server: _`,
 		`2026/11/30 10:00:04 [error] 12#12: *4 x, host: "CANARY.example"`,
 	}, "\n") + "\n"
 	var out lockedBuf

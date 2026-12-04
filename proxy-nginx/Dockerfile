@@ -1,4 +1,4 @@
-# Build context: the root of podos-plugins.
+# Build context: the root of ulvo-plugins.
 #   buildctl build --frontend dockerfile.v0 --local context=. --local dockerfile=proxy-nginx \
 #     --opt filename=Dockerfile --output type=oci,dest=proxy-nginx.oci.tar
 # Both base images are pinned by digest; proxy-nginx/UPSTREAM names the nginx one.
@@ -26,6 +26,6 @@ RUN set -eu; mkdir /out; \
 FROM scratch
 COPY --from=upstream /out/ /
 COPY --from=build /out/proxy-nginx /usr/local/bin/proxy-nginx
-COPY proxy-nginx/podos-plugin.toml /podos-plugin.toml
+COPY proxy-nginx/ulvo-plugin.toml /ulvo-plugin.toml
 USER 101:101
 ENTRYPOINT ["/usr/local/bin/proxy-nginx"]

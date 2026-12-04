@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // dns/present, dns/cleanup (M8, M10) and certificates/sign (M7).

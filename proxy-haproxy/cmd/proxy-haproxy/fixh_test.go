@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-2 fixes of the plugin's review items, at the level of the generated

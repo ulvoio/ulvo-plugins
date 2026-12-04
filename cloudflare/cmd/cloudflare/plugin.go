@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
-	pluginName    = "cloudflare" // equals podos-plugin.toml
+	pluginName    = "cloudflare" // equals ulvo-plugin.toml
 	pluginVersion = "0.1.0"
 )
 
@@ -57,7 +57,7 @@ func (o options) withDefaults() options {
 		o.bin = "/usr/local/bin/cloudflared"
 	}
 	if o.secretsDir == "" {
-		o.secretsDir = "/run/podos-secrets"
+		o.secretsDir = "/run/ulvo-secrets"
 	}
 	if o.metricsAddr == "" {
 		o.metricsAddr = "127.0.0.1:20241"
@@ -272,7 +272,7 @@ func (p *plugin) forgetTunnel() {
 	p.syncTunnelProcess()
 }
 
-// tunnelName is podos-<server id>-<connection, "/" as "-">.
+// tunnelName is ulvo-<server id>-<connection, "/" as "-">.
 func (p *plugin) tunnelName() string {
 	c := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
@@ -280,7 +280,7 @@ func (p *plugin) tunnelName() string {
 		}
 		return '-'
 	}, strings.ToLower(p.connection))
-	return "podos-" + p.serverID + "-" + c
+	return "ulvo-" + p.serverID + "-" + c
 }
 
 // say writes one output line through the printable filter, secrets removed.
@@ -459,7 +459,7 @@ func (p *plugin) permit(err error, perm string) error {
 
 const maxLeftoverLines = 20
 
-var tunnelNamePattern = regexp.MustCompile(`^podos-[0-9a-f]{32}-`)
+var tunnelNamePattern = regexp.MustCompile(`^ulvo-[0-9a-f]{32}-`)
 
 // leftovers lists tunnels and records of OTHER server ids as lines. It
 // removes nothing: they may belong to a server that still runs.
@@ -472,7 +472,7 @@ func (p *plugin) leftovers(ctx context.Context, out sdk.LineWriter, zones []zone
 	}
 	if ts, err := p.api.tunnels(ctx, p.accountID, url.Values{}); err == nil {
 		for _, t := range ts {
-			if tunnelNamePattern.MatchString(t.Name) && !strings.HasPrefix(t.Name, "podos-"+p.serverID+"-") {
+			if tunnelNamePattern.MatchString(t.Name) && !strings.HasPrefix(t.Name, "ulvo-"+p.serverID+"-") {
 				say("leftover tunnel of another server id: %s (%s); not removed", t.Name, t.ID)
 			}
 		}
@@ -481,7 +481,7 @@ func (p *plugin) leftovers(ctx context.Context, out sdk.LineWriter, zones []zone
 		if i >= maxScanZones {
 			break
 		}
-		recs, err := p.api.records(ctx, z.ID, url.Values{"type": {"CNAME"}, "comment.startswith": {"podos:"}})
+		recs, err := p.api.records(ctx, z.ID, url.Values{"type": {"CNAME"}, "comment.startswith": {"ulvo:"}})
 		if err != nil {
 			continue
 		}

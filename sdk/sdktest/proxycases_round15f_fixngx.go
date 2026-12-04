@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Cases of the fix round of 15f-1 (the independent review's findings M1, M5,
@@ -304,7 +304,7 @@ func caseLongPathBounded(t *testing.T, f *pfx) {
 func caseBackendAccelHeadersIgnored(t *testing.T, f *pfx) {
 	body := strings.Repeat("a", 4096)
 	variants := [][2]string{
-		{"X-Accel-Redirect", "/.podos-tier/0_0"}, {"X-Accel-Redirect", "/.podos-act/403"}, {"X-Accel-Redirect", "@n0_1"},
+		{"X-Accel-Redirect", "/.ulvo-tier/0_0"}, {"X-Accel-Redirect", "/.ulvo-act/403"}, {"X-Accel-Redirect", "@n0_1"},
 		{"X-Accel-Redirect", "/x"}, {"X-Accel-Limit-Rate", "1"}, {"X-Accel-Expires", "1"}, {"X-Accel-Charset", "koi8-r"},
 	}
 	var cur atomic.Value

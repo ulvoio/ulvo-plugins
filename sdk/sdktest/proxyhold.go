@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // HoldProxy is for measuring a proxy at rest (the footprint): it applies a

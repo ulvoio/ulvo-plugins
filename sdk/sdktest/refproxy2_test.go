@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The round 15f-2 part of the reference proxy: passwords with their lock,
@@ -91,7 +91,7 @@ func (x *refExtra) release(id string) {
 func (x *refExtra) scriptFailed() {
 	x.sc.ScriptFailure()
 	x.errMu.Lock()
-	x.errBuf.WriteString("podos-js-fail\n")
+	x.errBuf.WriteString("ulvo-js-fail\n")
 	x.errMu.Unlock()
 }
 

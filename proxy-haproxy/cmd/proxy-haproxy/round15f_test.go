@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-1: the rule fields live in maps, never in haproxy.cfg.
@@ -212,9 +212,9 @@ func TestFrontendOrderOfARequest(t *testing.T) {
 			part = part[:j]
 		}
 		order := []string{"set-path", "normalize-uri path-strip-dotdot", "txn.hk", "map_str(/run/p/cfg/m/exact", "map_beg(/run/p/cfg/m/route",
-			"txn.ab", "status 404 content-type text/plain string \"unknown host", "podos-(act|tier)", "lua.podos_gate",
+			"txn.ab", "status 404 content-type text/plain string \"unknown host", "ulvo-(act|tier)", "lua.ulvo_gate",
 			// round 15f-2: address 403, password 401, rate 429, body 413, the rule's answer, busy 503, request headers
-			"lua.podos_auth", "status 401", "track-sc2", "status 413", "lua.podos_answer", "track-sc3", "lua.podos_rq", "txn.up", "use_backend"}
+			"lua.ulvo_auth", "status 401", "track-sc2", "status 413", "lua.ulvo_answer", "track-sc3", "lua.ulvo_rq", "txn.up", "use_backend"}
 		last := -1
 		for _, w := range order {
 			k := strings.Index(part, w)

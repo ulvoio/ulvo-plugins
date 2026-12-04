@@ -291,7 +291,7 @@ func HostKey(hostHeader string) (host string, ok bool) {
 // domain entry's path) and returns it in the ingress form: "" for the root.
 // A path is "/" or segments of letters, digits and - . _ ~ with a leading
 // slash and no trailing one, at most 1,024 bytes, and not under the
-// reserved prefixes "/.podos-" and "/.well-known/acme-challenge".
+// reserved prefixes "/.ulvo-" and "/.well-known/acme-challenge".
 func CheckPath(p string) (norm string, err error) {
 	if p == "/" {
 		return "", nil
@@ -305,13 +305,13 @@ func CheckPath(p string) (norm string, err error) {
 	return p, nil
 }
 
-// ReservedPath refuses a path under the reserved prefixes "/.podos-" and
+// ReservedPath refuses a path under the reserved prefixes "/.ulvo-" and
 // "/.well-known/acme-challenge". It holds for a rule's path, for the path of a
 // domain entry and for the two joined (F8).
 func ReservedPath(p string) error {
 	p = Fold(p) // a path that equals a reserved one when case is ignored is refused too
 	if strings.HasPrefix(p, ReservedPrefix) {
-		return errors.New(`a path under "/.podos-" is reserved for Podos`)
+		return errors.New(`a path under "/.ulvo-" is reserved for Ulvo`)
 	}
 	if p == ACMEPrefix || strings.HasPrefix(p, ACMEPrefix+"/") {
 		return errors.New(`a path under "/.well-known/acme-challenge" is reserved for certificates`)

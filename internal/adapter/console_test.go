@@ -4,13 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func consoleTable(routes ...sdk.ProxyRoute) sdk.ProxyTable {
 	return sdk.ProxyTable{
 		Edge:   &sdk.ProxyEdge{VisitorHeader: "cf-connecting-ip"},
-		Hosts:  []sdk.ProxyHost{{Host: "Podos.Example.com", EdgePeer: "10.0.0.2"}, {Host: "plain.example.com"}},
+		Hosts:  []sdk.ProxyHost{{Host: "Ulvo.Example.com", EdgePeer: "10.0.0.2"}, {Host: "plain.example.com"}},
 		Routes: routes,
 	}
 }
@@ -19,20 +19,20 @@ func TestCheckConsole(t *testing.T) {
 	srv := func(id, host string) sdk.ProxyRoute {
 		return sdk.ProxyRoute{ID: id, Host: host, Path: "/", ToDaemon: sdk.DaemonServer}
 	}
-	acme := sdk.ProxyRoute{ID: "acme", Host: "podos.example.com", Path: "/.well-known/", ToDaemon: sdk.DaemonACME, PlainOnly: true}
-	reg := sdk.ProxyRoute{ID: "reg", Host: "podos.example.com", Path: "/v2/", ToDaemon: sdk.DaemonRegistry}
-	plainOnly := srv("po", "podos.example.com")
+	acme := sdk.ProxyRoute{ID: "acme", Host: "ulvo.example.com", Path: "/.well-known/", ToDaemon: sdk.DaemonACME, PlainOnly: true}
+	reg := sdk.ProxyRoute{ID: "reg", Host: "ulvo.example.com", Path: "/v2/", ToDaemon: sdk.DaemonRegistry}
+	plainOnly := srv("po", "ulvo.example.com")
 	plainOnly.PlainOnly = true
 	for _, c := range []struct {
 		name string
 		t    sdk.ProxyTable
 		bad  string
 	}{
-		{"the server route of an edge host", consoleTable(srv("s", "podos.example.com")), ""},
-		{"other daemon routes stay 421, not a refusal", consoleTable(srv("s", "podos.example.com"), acme, reg), ""},
+		{"the server route of an edge host", consoleTable(srv("s", "ulvo.example.com")), ""},
+		{"other daemon routes stay 421, not a refusal", consoleTable(srv("s", "ulvo.example.com"), acme, reg), ""},
 		{"a server route of an ordinary host", consoleTable(srv("s", "plain.example.com")), ""},
 		{"plain_only", consoleTable(plainOnly), "exact and not plain_only"},
-		{"two server routes", consoleTable(srv("a", "podos.example.com"), srv("b", "PODOS.example.com")), "more than one"},
+		{"two server routes", consoleTable(srv("a", "ulvo.example.com"), srv("b", "ULVO.example.com")), "more than one"},
 	} {
 		err := CheckConsole(c.t)
 		if c.bad == "" && err != nil || c.bad != "" && (err == nil || !strings.Contains(err.Error(), c.bad)) {

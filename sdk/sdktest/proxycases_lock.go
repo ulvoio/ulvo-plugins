@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The cases of the origin lock (protocol 0.4, feature "lock", PROTOCOL.md 13.15
@@ -499,7 +499,7 @@ func caseLockNoSources(t *testing.T, f *pfx) {
 }
 
 // caseLockP2: a route to the daemon and a route of no host keep the socket's
-// peer as the client and as Podos-Client, on a marked host, whatever the
+// peer as the client and as Ulvo-Client, on a marked host, whatever the
 // visitor header says; the lock's 403 comes before them.
 func caseLockP2(t *testing.T, f *pfx) {
 	l := lockSetup(t, f, nil)
@@ -527,8 +527,8 @@ func caseLockP2(t *testing.T, f *pfx) {
 					t.Errorf("%s: the daemon backend got %d requests, want 1", c.what, len(d)-beforeD)
 					continue
 				}
-				if v := d[len(d)-1].Header.Get("Podos-Client"); v != lockIn {
-					t.Errorf("%s: Podos-Client %q, want the peer %s", c.what, v, lockIn)
+				if v := d[len(d)-1].Header.Get("Ulvo-Client"); v != lockIn {
+					t.Errorf("%s: Ulvo-Client %q, want the peer %s", c.what, v, lockIn)
 				}
 				if v := d[len(d)-1].Header.Get("X-Forwarded-For"); v != lockIn {
 					t.Errorf("%s: X-Forwarded-For %q, want the peer %s", c.what, v, lockIn)

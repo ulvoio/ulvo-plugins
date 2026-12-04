@@ -1,4 +1,4 @@
-//go:build podostest
+//go:build ulvotest
 
 package main
 

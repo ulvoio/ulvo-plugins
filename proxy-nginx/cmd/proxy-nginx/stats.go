@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
 )
 
 // stub is what nginx's stub_status page says.

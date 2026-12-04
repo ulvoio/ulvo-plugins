@@ -216,12 +216,12 @@ func TestRequestHeaderLists(t *testing.T) {
 	if !closedSeen["origin"] {
 		t.Error("origin must be closed")
 	}
-	for _, n := range []string{"Podos-Route", "PODOS-x", "podos-", "Sec-WebSocket-Key", "sec-websocket-", "SEC-WEBSOCKET-PROTOCOL"} {
+	for _, n := range []string{"Ulvo-Route", "ULVO-x", "ulvo-", "Sec-WebSocket-Key", "sec-websocket-", "SEC-WEBSOCKET-PROTOCOL"} {
 		if !ClosedRequestHeader(n) {
 			t.Errorf("%s is not closed", n)
 		}
 	}
-	if ClosedRequestHeader("X-Custom") || ClosedRequestHeader("User-Agent") || ClosedRequestHeader("podos") || ClosedRequestHeader("Sec-WebSocket") {
+	if ClosedRequestHeader("X-Custom") || ClosedRequestHeader("User-Agent") || ClosedRequestHeader("ulvo") || ClosedRequestHeader("Sec-WebSocket") {
 		t.Error("an open name is closed")
 	}
 	// Every name the proxies refuse from a visitor (the core's UntrustedHeaders)
@@ -283,7 +283,7 @@ func TestRuleCheckRound15f2Keys(t *testing.T) {
 		"headers origin":            {Rule{RequestHeaders: rh(nil, "Origin")}, "request_headers.remove"},
 		"headers origin set":        {Rule{RequestHeaders: rh(map[string]string{"ORIGIN": "x"})}, "request_headers.set"},
 		"headers host":              {Rule{RequestHeaders: rh(map[string]string{"Host": "x"})}, "request_headers.set"},
-		"headers podos":             {Rule{RequestHeaders: rh(map[string]string{"Podos-X": "x"})}, "request_headers.set"},
+		"headers ulvo":              {Rule{RequestHeaders: rh(map[string]string{"Ulvo-X": "x"})}, "request_headers.set"},
 		"headers sec-websocket":     {Rule{RequestHeaders: rh(nil, "Sec-WebSocket-Key")}, "request_headers.remove"},
 		"headers twice in set":      {Rule{RequestHeaders: rh(map[string]string{"User-Agent": "a", "user-agent": "b"})}, "request_headers.set"},
 		"headers set and remove":    {Rule{RequestHeaders: rh(map[string]string{"User-Agent": "a"}, "user-agent")}, "request_headers.remove"},
@@ -311,7 +311,7 @@ func TestRuleCheckRound15f2Keys(t *testing.T) {
 		}
 	}
 	// Every closed name is refused, in any case, in set and in remove.
-	for _, n := range append(slices.Clone(ClosedRequestHeaders), "Podos-Route", "Sec-WebSocket-Key") {
+	for _, n := range append(slices.Clone(ClosedRequestHeaders), "Ulvo-Route", "Sec-WebSocket-Key") {
 		for _, v := range []string{n, strings.ToUpper(n)} {
 			if ps := (Rule{RequestHeaders: rh(map[string]string{v: "x"})}).Check(); !has(ps, "request_headers.set") {
 				t.Errorf("set %s accepted", v)

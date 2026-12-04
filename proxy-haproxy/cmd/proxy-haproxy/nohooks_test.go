@@ -1,13 +1,13 @@
-//go:build !podostest
+//go:build !ulvotest
 
 package main
 
 import "testing"
 
-// A product build (no -tags podostest) has no fault hook: the stubs do nothing,
+// A product build (no -tags ulvotest) has no fault hook: the stubs do nothing,
 // the script has no hook code and a stick table has the size it was given.
 func TestProductBuildHasNoFaultHooks(t *testing.T) {
-	t.Setenv("PODOS_TEST_SIZE_BUSY", "8")
+	t.Setenv("ULVO_TEST_SIZE_BUSY", "8")
 	if authWriteFails("a-0000000000000000") {
 		t.Error("the auth write fails on demand in a product build")
 	}

@@ -50,7 +50,7 @@ func isKeyEnd(line []byte) bool { return keyEndRe.Match(bytes.TrimSpace(line)) }
 
 // busyMark is what route.js logs when a route's in-flight count goes from 0 to
 // 1: the adapter polls the counters only after it (or after a request line).
-var busyMark = []byte("js: podos-busy")
+var busyMark = []byte("js: ulvo-busy")
 
 // A handshake for a name without a certificate (or while the table is empty)
 // is refused by nginx because the certificate variable is empty; nginx logs

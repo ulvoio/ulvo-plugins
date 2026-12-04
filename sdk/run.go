@@ -14,12 +14,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/h1"
+	"github.com/ulvoio/ulvo-plugins/internal/h1"
 )
 
 // Options tune Run. The zero value is what a plugin in a container wants.
 type Options struct {
-	// Dir is the socket directory. Default: $PODOS_PLUGIN_DIR.
+	// Dir is the socket directory. Default: $ULVO_PLUGIN_DIR.
 	Dir string
 	// Log receives the plugin log. Default: standard error.
 	Log io.Writer

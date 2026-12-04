@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func ruleTable(routes ...sdk.ProxyRoute) sdk.ProxyTable {
@@ -93,7 +93,7 @@ func TestWantedClosesARouteWithAnUnholdableRule(t *testing.T) {
 }
 
 func TestFeaturesEqualTheManifest(t *testing.T) {
-	b, err := os.ReadFile("../../podos-plugin.toml")
+	b, err := os.ReadFile("../../ulvo-plugin.toml")
 	if err != nil {
 		t.Fatal(err)
 	}

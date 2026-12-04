@@ -15,19 +15,19 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 const (
 	maxConsoleEmails = 20
 	// rerun ends every refusal of the proof.
-	rerun         = "run 'podos cloudflare console on' again"
+	rerun         = "run 'ulvo cloudflare console on' again"
 	sessionPeople = "24h"
 	hooksPath     = "/hooks/git"
 )
 
 // accessName is the exact name of one of our Access objects.
-func (p *plugin) accessName(kind string) string { return "podos-" + p.serverID + "-" + kind }
+func (p *plugin) accessName(kind string) string { return "ulvo-" + p.serverID + "-" + kind }
 
 func parseEmails(s string) ([]string, error) {
 	seen := map[string]bool{}
@@ -464,7 +464,7 @@ func (p *plugin) removeConsole(ctx context.Context, out sdk.LineWriter, host str
 	if routeStays {
 		// Rule A2: Access goes only after the route and the record are gone.
 		stays = append(stays, "the Access applications, policies and service token (the host is still routed)")
-		_ = p.say(out, "stays: the Access applications, policies and service token, because the host is still routed; run 'podos cloudflare console off' again to finish")
+		_ = p.say(out, "stays: the Access applications, policies and service token, because the host is still routed; run 'ulvo cloudflare console off' again to finish")
 		return stays
 	}
 	nothing := true

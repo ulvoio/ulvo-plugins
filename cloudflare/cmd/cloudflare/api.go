@@ -229,7 +229,7 @@ func (c *apiClient) once(ctx context.Context, op, method, u string, body []byte)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "podos-cloudflare")
+	req.Header.Set("User-Agent", "ulvo-cloudflare")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

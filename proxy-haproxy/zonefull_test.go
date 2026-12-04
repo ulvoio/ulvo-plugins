@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Round 15f-2, drill fix, finding 4: a flood of distinct clients on a route
@@ -96,10 +96,10 @@ func TestLocalRateTableFullIsReported(t *testing.T) {
 
 // A flood that is over, with its entries expired, is still named by the first
 // status call after it, and by no further one (13.13: "at any time since the
-// previous status call"). Takes 2.5 minutes: PODOS_LONG=1.
+// previous status call"). Takes 2.5 minutes: ULVO_LONG=1.
 func TestLocalRateTableFullIsRememberedAfterExpiry(t *testing.T) {
-	if os.Getenv("PODOS_LONG") == "" {
-		t.Skip("PODOS_LONG is not set (takes 2.5 minutes)")
+	if os.Getenv("ULVO_LONG") == "" {
+		t.Skip("ULVO_LONG is not set (takes 2.5 minutes)")
 	}
 	g := floodedRig(t)
 	g.flood(31, floodClients, "/rate")

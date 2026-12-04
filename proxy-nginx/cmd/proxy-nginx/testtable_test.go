@@ -1,6 +1,6 @@
 package main
 
-import "github.com/podos-org/podos-plugins/sdk"
+import "github.com/ulvoio/ulvo-plugins/sdk"
 
 // testTable is a table with the usual limits; it is here, without a build
 // tag, because tests of every platform use it.

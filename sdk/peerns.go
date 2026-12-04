@@ -11,7 +11,7 @@ import (
 // off (Options.SamePIDNamespace does the same in code). A plugin in its
 // container never sets it: it is for the tests, where the plugin and the fake
 // core are processes of one pid namespace.
-const EnvSamePIDNamespace = "PODOS_PLUGIN_SAME_PIDNS"
+const EnvSamePIDNamespace = "ULVO_PLUGIN_SAME_PIDNS"
 
 // peerGuard wraps the listener of plugin.sock (round 14d, Q5). Only the core
 // calls the hooks, and the core is outside the plugin's pid namespace; every

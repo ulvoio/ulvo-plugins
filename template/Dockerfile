@@ -18,7 +18,7 @@ FROM scratch
 # CA certificates for HTTPS calls to the provider; scratch has none.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/plugin /plugin
-COPY podos-plugin.toml /podos-plugin.toml
-# Podos runs the container with a read-only root and a writable /tmp.
+COPY ulvo-plugin.toml /ulvo-plugin.toml
+# Ulvo runs the container with a read-only root and a writable /tmp.
 USER 65532:65532
 ENTRYPOINT ["/plugin"]

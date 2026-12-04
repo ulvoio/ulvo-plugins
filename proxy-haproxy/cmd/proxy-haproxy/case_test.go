@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func caseTable() sdk.ProxyTable {
@@ -86,7 +86,7 @@ func TestCaseRulesInTheFrontend(t *testing.T) {
 		amb := strings.Index(part, "p_bsl")
 		ret := strings.Index(part, "status 400 content-type text/plain string \"bad request\\n\" if { var(txn.ab) -m found }")
 		notFound := strings.Index(part, "unknown host")
-		gate := strings.Index(part, "lua.podos_gate")
+		gate := strings.Index(part, "lua.ulvo_gate")
 		if fold < 0 || !(amb < fold && fold < ret && ret < notFound && notFound < gate) {
 			t.Errorf("%s: order amb %d fold %d 400 %d 404 %d gate %d", fe, amb, fold, ret, notFound, gate)
 		}

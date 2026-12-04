@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // Plugin-local tests of the fixes of round 15f-2 (review items of the
@@ -344,11 +344,11 @@ func TestFixNoCoreDumps(t *testing.T) {
 // TestFixZonesFullAreStickyUntilRead (qa S2): a table that refused a tracking
 // is named in the next status even when it has room again, once; the status
 // after is empty. st_busy is made 8 entries (the test build reads
-// PODOS_TEST_SIZE_BUSY), eight limited routes are held, and the ninth is
+// ULVO_TEST_SIZE_BUSY), eight limited routes are held, and the ninth is
 // refused for want of an entry.
 func TestFixZonesFullAreStickyUntilRead(t *testing.T) {
-	needHooks(t) // PODOS_TEST_SIZE_BUSY makes a table small: a test build only
-	t.Setenv("PODOS_TEST_SIZE_BUSY", "8")
+	needHooks(t) // ULVO_TEST_SIZE_BUSY makes a table small: a test build only
+	t.Setenv("ULVO_TEST_SIZE_BUSY", "8")
 	g := newLRig(t)
 	slow, slowHits, release := holdBackend(t)
 	var rs []sdk.ProxyRoute

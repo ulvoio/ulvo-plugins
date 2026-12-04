@@ -528,9 +528,9 @@ var AUTHORIZATION_SLOT = 10;   // pathrule.RequestHeaderNames: the slot of Autho
 
 // fail writes the fixed marker of a failed step (never the exception's text:
 // it could hold a credential) and the adapter counts it.
-function fail(step) { ngx.log(ngx.ERR, 'podos-js-fail ' + step); }
+function fail(step) { ngx.log(ngx.ERR, 'ulvo-js-fail ' + step); }
 
-// The failure hooks exist in a test build only (go build -tags podostest): the
+// The failure hooks exist in a test build only (go build -tags ulvotest): the
 // test build replaces the marker comments "H def", "H throw" and "H lose" (in
 // the form of a block comment, as below) by the code of a hook; this text, the
 // one a product build embeds and runs, has no hook in it. A hook is a key in
@@ -827,7 +827,7 @@ function visitorAddr(r, name) {
 }
 
 // accessToken: the value of the one Cf-Access-Jwt-Assertion line (Access's proof,
-// handed to the daemon as Podos-Access, 13.16), '' when there is none or the line
+// handed to the daemon as Ulvo-Access, 13.16), '' when there is none or the line
 // is no token (not the characters of a JWT, or over 8192 bytes: the daemon would
 // refuse it, the proxy does not pass it on), and null (a 400) for two lines.
 function accessToken(r) {
@@ -894,7 +894,7 @@ function run(r, v) {
   var auths = [];   // every Authorization line, as nginx's $http_ joins them
   for (var i = 0; i < raw.length; i++) {
     var hn = raw[i][0].toLowerCase();
-    if (hn.indexOf('podos-') === 0) { return '400'; }
+    if (hn.indexOf('ulvo-') === 0) { return '400'; }
     if (hn === 'authorization') { auths.push(raw[i][1]); }
   }
   // More than one Authorization line is ambiguous (which one does the
@@ -1136,7 +1136,7 @@ function setCookies(r, flags) {
     if (o === null) { removed++; } else { out.push(o); }
   }
   if (out.length > 0) { r.headersOut['Set-Cookie'] = out; } else { delete r.headersOut['Set-Cookie']; }
-  if (removed > 0) { ngx.log(ngx.WARN, 'podos-cookie-removed ' + removed); }
+  if (removed > 0) { ngx.log(ngx.WARN, 'ulvo-cookie-removed ' + removed); }
 }
 
 function cacheRule(r) {
@@ -1201,7 +1201,7 @@ function inc(r) {
     if (v.rid && !v.infl) {
       // 0 -> 1: tell the adapter (it reads nginx's stderr) so that it looks at the counters; it does not poll at rest
       var ik = v.rid + '|' + pid;
-      if (ngx.shared.inflight.incr(ik, 1, 0) === 1) { ngx.log(ngx.WARN, 'podos-busy'); }
+      if (ngx.shared.inflight.incr(ik, 1, 0) === 1) { ngx.log(ngx.WARN, 'ulvo-busy'); }
       v.infl = ik;
     }
   } catch (e) {

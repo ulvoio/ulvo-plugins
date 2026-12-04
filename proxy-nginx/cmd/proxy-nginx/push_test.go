@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // fakeCtl is nginx's control socket with dictionaries of a size: a set that does

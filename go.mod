@@ -1,3 +1,3 @@
-module github.com/podos-org/podos-plugins
+module github.com/ulvoio/ulvo-plugins
 
 go 1.26.0

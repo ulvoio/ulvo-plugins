@@ -487,12 +487,12 @@ func genRefuseAccept() (accept []FieldsVector, refuse []RefuseVector) {
 	ref("cookies_cr", "cookies.same_site", Fields{Cookies: &Cookies{SameSite: "lax\r"}})
 	ref("cookies_lf", "cookies.same_site", Fields{Cookies: &Cookies{SameSite: "lax\n"}})
 	closed := append([]string{}, ClosedRequestHeaders...)
-	closed = append(closed, "Podos-Route", "Podos-Client", "Sec-WebSocket-Key", "Sec-WebSocket-Protocol") // origin is in the list already
+	closed = append(closed, "Ulvo-Route", "Ulvo-Client", "Sec-WebSocket-Key", "Sec-WebSocket-Protocol") // origin is in the list already
 	for _, n := range closed {
 		ref("rq_closed_set_"+strings.ToLower(n), "request_headers.set", Fields{RequestHeaders: &WireReqHeaders{Set: [][2]string{{n, "x"}}}})
 		ref("rq_closed_remove_"+strings.ToLower(n), "request_headers.remove", Fields{RequestHeaders: &WireReqHeaders{Remove: []string{n}}})
 	}
-	for _, n := range []string{"Origin", "ORIGIN", "origin", "oRiGiN", "HOST", "PODOS-ROUTE", "SEC-WEBSOCKET-KEY"} {
+	for _, n := range []string{"Origin", "ORIGIN", "origin", "oRiGiN", "HOST", "ULVO-ROUTE", "SEC-WEBSOCKET-KEY"} {
 		ref("rq_closed_case_"+n, "request_headers.remove", Fields{RequestHeaders: &WireReqHeaders{Remove: []string{n}}})
 	}
 	for _, n := range []string{"Authorization", "Cookie", "Referer", "If-None-Match", "If-Modified-Since"} {

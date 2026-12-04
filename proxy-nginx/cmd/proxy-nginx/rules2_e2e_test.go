@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func pwTable(t *testing.T, addr string, mod func(*sdk.ProxyRoute)) sdk.ProxyTable {
@@ -216,7 +216,7 @@ func TestLockEndsWithItsWindow(t *testing.T) {
 	}
 }
 
-// In a test build (-tags podostest) a hook key makes a script step throw: the
+// In a test build (-tags ulvotest) a hook key makes a script step throw: the
 // route closes (503, never a pass) and the exception's text is not in the
 // output; a product build has no hook and ignores the key.
 func TestScriptHookClosesOnlyInATestBuild(t *testing.T) {

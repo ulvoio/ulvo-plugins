@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/cloudflare/fakecf"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/cloudflare/fakecf"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 func newTestClient(base string, allowPrivate bool) (*apiClient, *[]time.Duration) {
@@ -135,9 +135,9 @@ func TestOnlyThreeMarksTogetherAreOurs(t *testing.T) {
 	// Our target without our comment, our comment as a TXT, a CNAME with
 	// our comment but another target: none of them is ours.
 	e.fake.AddRecord("example.com", fakecf.Record{Type: "CNAME", Name: "nocomment.example.com", Content: target, Proxied: true})
-	e.fake.AddRecord("example.com", fakecf.Record{Type: "CNAME", Name: "othercomment.example.com", Content: target, Proxied: true, Comment: "podos:" + otherServer})
-	e.fake.AddRecord("example.com", fakecf.Record{Type: "TXT", Name: "txt.example.com", Content: target, Comment: "podos:" + testServerID})
-	e.fake.AddRecord("example.com", fakecf.Record{Type: "CNAME", Name: "copied.example.com", Content: "x.cfargotunnel.com", Proxied: true, Comment: "podos:" + testServerID})
+	e.fake.AddRecord("example.com", fakecf.Record{Type: "CNAME", Name: "othercomment.example.com", Content: target, Proxied: true, Comment: "ulvo:" + otherServer})
+	e.fake.AddRecord("example.com", fakecf.Record{Type: "TXT", Name: "txt.example.com", Content: target, Comment: "ulvo:" + testServerID})
+	e.fake.AddRecord("example.com", fakecf.Record{Type: "CNAME", Name: "copied.example.com", Content: "x.cfargotunnel.com", Proxied: true, Comment: "ulvo:" + testServerID})
 	before := len(e.fake.Records("example.com"))
 	// Converge with no host: nothing of ours exists, nothing may be removed.
 	e.converge()
@@ -163,7 +163,7 @@ func TestDisconnectSaysWhatStaysWhenTheAPIFails(t *testing.T) {
 		t.Fatalf("a disconnect that leaves something must not end well: %v", lines)
 	}
 	text := err.Error() + strings.Join(lines, "\n")
-	for _, want := range []string{"stays", "tunnel podos-" + testServerID, "1070"} {
+	for _, want := range []string{"stays", "tunnel ulvo-" + testServerID, "1070"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("what stays is not said (%q missing): %s", want, text)
 		}
@@ -197,7 +197,7 @@ func TestTunnelOffWithoutAnAddressIsOutsideForEveryHost(t *testing.T) {
 	got := e.converge("app.example.com", "x.nozone.net")
 	// outside, never refused: a refusal would hold a working host
 	if kinds(got) != "app.example.com=outside x.nozone.net=outside" ||
-		got[0].Detail != "this connection has no address: run podos cloudflare connect again" {
+		got[0].Detail != "this connection has no address: run ulvo cloudflare connect again" {
 		t.Fatalf("%v", got)
 	}
 	if len(e.fake.Records("example.com")) != 0 {

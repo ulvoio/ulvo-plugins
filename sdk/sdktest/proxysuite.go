@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // RunProxyConformance runs the conformance suite of the proxy extension
@@ -45,7 +45,7 @@ var proxyConformanceCases = []pcase{
 	{"routing_by_host_and_longest_path", caseRouting},
 	{"unknown_host_404", caseUnknownHost},
 	{"to_daemon_headers", caseToDaemon},
-	{"visitor_podos_header_400", caseVisitorPodos},
+	{"visitor_ulvo_header_400", caseVisitorUlvo},
 	{"strip_headers_and_forwarded_for", caseStripHeaders},
 	{"request_id", caseRequestID},
 	{"only_websocket_upgrades", caseOnlyWebSocket},
@@ -169,30 +169,30 @@ func caseToDaemon(t *testing.T, f *pfx) {
 			t.Fatalf("%s: to_daemon route did not arrive at the daemon backend (status %d)", scheme, a.StatusCode)
 		}
 		h := f.daemon.last().Header
-		if h.Get("Podos-Route") != "server" || h.Get("Podos-Client") != "127.0.0.1" ||
-			h.Get("Podos-Scheme") != scheme || h.Get("Podos-Request-Id") == "" {
-			t.Errorf("%s: daemon backend headers: Podos-Route=%q Podos-Client=%q Podos-Scheme=%q Podos-Request-Id=%q",
-				scheme, h.Get("Podos-Route"), h.Get("Podos-Client"), h.Get("Podos-Scheme"), h.Get("Podos-Request-Id"))
+		if h.Get("Ulvo-Route") != "server" || h.Get("Ulvo-Client") != "127.0.0.1" ||
+			h.Get("Ulvo-Scheme") != scheme || h.Get("Ulvo-Request-Id") == "" {
+			t.Errorf("%s: daemon backend headers: Ulvo-Route=%q Ulvo-Client=%q Ulvo-Scheme=%q Ulvo-Request-Id=%q",
+				scheme, h.Get("Ulvo-Route"), h.Get("Ulvo-Client"), h.Get("Ulvo-Scheme"), h.Get("Ulvo-Request-Id"))
 		}
 		f.get(scheme, "app.example.com", "/_r/x", nil)
-		if got := f.daemon.last().Header.Get("Podos-Route"); got != "registry" {
-			t.Errorf("%s: second key: Podos-Route=%q, want registry", scheme, got)
+		if got := f.daemon.last().Header.Get("Ulvo-Route"); got != "registry" {
+			t.Errorf("%s: second key: Ulvo-Route=%q, want registry", scheme, got)
 		}
 		f.get(scheme, "app.example.com", "/x", nil)
 		for k := range svc.last().Header {
-			if strings.HasPrefix(strings.ToLower(k), "podos-") {
+			if strings.HasPrefix(strings.ToLower(k), "ulvo-") {
 				t.Errorf("%s: a service backend got the header %s", scheme, k)
 			}
 		}
 	}
 }
 
-func caseVisitorPodos(t *testing.T, f *pfx) {
+func caseVisitorUlvo(t *testing.T, f *pfx) {
 	svc := newBackend(t, "svc", nil)
 	f.apply(f.table([]sdk.ProxyHost{f.tlsHost("app.example.com", false, false)},
 		daemonRt("r-d", "app.example.com", "/_d/", sdk.DaemonServer),
 		rt("r-s", "app.example.com", "/", svc)))
-	names := []string{"Podos-Anything", "PODOS-ROUTE", "podos-client", "pOdOs-Scheme", "Podos-Request-Id", "Podos-Route"}
+	names := []string{"Ulvo-Anything", "ULVO-ROUTE", "ulvo-client", "uLvO-Scheme", "Ulvo-Request-Id", "Ulvo-Route"}
 	for _, path := range []string{"/", "/_d/"} {
 		for _, n := range names {
 			for _, tls := range []bool{false, true} {
@@ -212,7 +212,7 @@ func caseVisitorPodos(t *testing.T, f *pfx) {
 		}
 	}
 	if svc.count() != 0 || f.daemon.count() != 0 {
-		t.Fatalf("a request with a Podos-* header reached a backend (service %d, daemon %d)", svc.count(), f.daemon.count())
+		t.Fatalf("a request with an Ulvo-* header reached a backend (service %d, daemon %d)", svc.count(), f.daemon.count())
 	}
 }
 

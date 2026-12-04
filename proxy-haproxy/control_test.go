@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
-// The test build of the plugin (-tags podostest) reads files of its plugin
+// The test build of the plugin (-tags ulvotest) reads files of its plugin
 // directory; control writes them. Stderr of the plugin and of HAProxy is kept
 // per directory.
 

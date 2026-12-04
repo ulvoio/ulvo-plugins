@@ -10,7 +10,7 @@ name: proxy-image
 #     official image as the stage "upstream"; the final image is FROM scratch,
 #     USER 101:101, so it brings no shell and no user file);
 #   - the proxy binary at the path of the binary= line of <folder>/UPSTREAM
-#     (PODOS_PROXY_BIN of the tests, read by tools/test-image.sh; the tests are
+#     (ULVO_PROXY_BIN of the tests, read by tools/test-image.sh; the tests are
 #     found by the names Conformance and Hardening).
 #
 # arm64 is OFF until the repository variable BUILD_ARM64 is "true" (Settings >
@@ -230,7 +230,7 @@ jobs:
           driver-opts: image=${{ env.BUILDKIT_IMAGE }}
 
       # All platforms into one OCI layout archive: this is what was tested
-      # (the same inputs as the test jobs' builds) and what podos setup
+      # (the same inputs as the test jobs' builds) and what ulvo setup
       # --proxy-archive takes.
       - name: Build both platforms into an OCI archive
         id: build
@@ -316,7 +316,7 @@ jobs:
         run: |
           printf '%s\n' "${DIGEST}" > "${PROXY}.digest"
           # The image manifest of each platform: these are the digests the
-          # Podos binary names (internal/plugin/table.go), one per architecture.
+          # Ulvo binary names (internal/plugin/table.go), one per architecture.
           # With one platform the archive's digest is that manifest itself.
           top="$(tar -xOf "${PROXY}.oci.tar" "blobs/sha256/${DIGEST#sha256:}")"
           if printf '%s' "${top}" | jq -e '.manifests' > /dev/null; then
@@ -330,7 +330,7 @@ jobs:
             echo "- digest: \`${DIGEST}\`"
             sed 's/^\([^ ]*\) \(.*\)$/- \1: `\2`/' "${PROXY}.platforms"
             echo "- published: ${PUBLISH}"
-            echo "- archive: artifact \`${PROXY}-oci\` (\`${PROXY}.oci.tar\`, for \`podos setup --proxy-archive\`)"
+            echo "- archive: artifact \`${PROXY}-oci\` (\`${PROXY}.oci.tar\`, for \`ulvo setup --proxy-archive\`)"
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Keep the OCI archive and the digest

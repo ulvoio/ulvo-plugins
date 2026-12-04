@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // rssKiB is the resident memory of the one haproxy process of the test (the
@@ -48,8 +48,8 @@ func rssKiB(t *testing.T) int {
 // without an edge section (a frontend that answers 421), (c) with the listener
 // and the section but no edge host (the full frontend). Logged, not asserted.
 func TestEdgeFrontendMemoryNoEdgeHost(t *testing.T) {
-	if os.Getenv("PODOS_MEASURE") == "" {
-		t.Skip("PODOS_MEASURE is not set")
+	if os.Getenv("ULVO_MEASURE") == "" {
+		t.Skip("ULVO_MEASURE is not set")
 	}
 	measure := func(name string, tweak func([]string) []string, edge bool) {
 		t.Run(name, func(t *testing.T) {

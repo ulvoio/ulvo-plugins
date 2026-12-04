@@ -1,4 +1,4 @@
-//go:build !podostest
+//go:build !ulvotest
 
 package main
 
@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// A product build (no -tags podostest) has no fault hook: the stubs do nothing
+// A product build (no -tags ulvotest) has no fault hook: the stubs do nothing
 // and the script that runs is the embedded text as it is.
 func TestProductBuildHasNoFaultHooks(t *testing.T) {
 	if hooksBuilt {
-		t.Error("hooksBuilt is true in a build without the tag podostest")
+		t.Error("hooksBuilt is true in a build without the tag ulvotest")
 	}
 	if testFailAuthNext(t.TempDir()) {
 		t.Error("the auth write fails on demand in a product build")

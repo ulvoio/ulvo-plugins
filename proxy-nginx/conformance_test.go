@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 // testPlugin is a plugin started by Start: its working directory, where the
@@ -43,7 +43,7 @@ var (
 // testControl is the sdktest.ProxyTestControl of the test build: a flag file
 // for the write of the records, and hook keys in the hosts dictionary (over
 // ctl.sock) for the scripts. The adapter has the hooks only when it is built
-// with the tag podostest, which this test does.
+// with the tag ulvotest, which this test does.
 type testControl struct{ p *testPlugin }
 
 func (c testControl) FailNextAuthWrite() {
@@ -86,9 +86,9 @@ func (c testControl) Stderr() string {
 }
 
 // target builds the adapter and starts it for each case, with the real nginx
-// named by PODOS_PROXY_BIN (default /usr/sbin/nginx).
+// named by ULVO_PROXY_BIN (default /usr/sbin/nginx).
 func target(t *testing.T) sdktest.ProxyTarget {
-	bin := os.Getenv("PODOS_PROXY_BIN")
+	bin := os.Getenv("ULVO_PROXY_BIN")
 	if bin == "" {
 		bin = "/usr/sbin/nginx"
 	}
@@ -97,25 +97,25 @@ func target(t *testing.T) sdktest.ProxyTarget {
 	}
 	// An nginx without the njs module (a distribution's own package) cannot
 	// run the plugin: it would exit at every start.
-	mod := os.Getenv("PODOS_PROXY_JS_MODULE")
+	mod := os.Getenv("ULVO_PROXY_JS_MODULE")
 	if mod == "" {
 		mod = "/usr/lib/nginx/modules/ngx_http_js_module.so"
 	}
 	if _, err := os.Stat(mod); err != nil {
 		t.Skipf("the nginx at %s has no njs module at %s", bin, mod)
 	}
-	// PODOS_PROXY_EXE names a ready adapter (the footprint is measured on the
+	// ULVO_PROXY_EXE names a ready adapter (the footprint is measured on the
 	// binary the image ships, built with its flags).
-	exe := os.Getenv("PODOS_PROXY_EXE")
+	exe := os.Getenv("ULVO_PROXY_EXE")
 	if exe == "" {
 		exe = filepath.Join(t.TempDir(), "proxy-nginx")
-		if out, err := exec.Command("go", "build", "-tags", "podostest", "-o", exe, "./cmd/proxy-nginx").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-tags", "ulvotest", "-o", exe, "./cmd/proxy-nginx").CombinedOutput(); err != nil {
 			t.Fatalf("build: %v\n%s", err, out)
 		}
 	}
 	return sdktest.ProxyTarget{
 		Control: func(dir string) sdktest.ProxyTestControl {
-			if os.Getenv("PODOS_PROXY_EXE") != "" && !exeHasHooks(exe) {
+			if os.Getenv("ULVO_PROXY_EXE") != "" && !exeHasHooks(exe) {
 				return nil // the image's adapter is a product build: no fault hooks
 			}
 			pluginsMu.Lock()
@@ -140,7 +140,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(exe)
-			cmd.Env = append(os.Environ(), "PODOS_PLUGIN_DIR="+dir, "PODOS_PLUGIN_SAME_PIDNS=1", "PODOS_PROXY_DIR="+work, "PODOS_PROXY_BIN="+bin)
+			cmd.Env = append(os.Environ(), "ULVO_PLUGIN_DIR="+dir, "ULVO_PLUGIN_SAME_PIDNS=1", "ULVO_PROXY_DIR="+work, "ULVO_PROXY_BIN="+bin)
 			tp := &testPlugin{work: work}
 			cmd.Stderr = tp
 			pluginsMu.Lock()
@@ -162,11 +162,11 @@ func TestConformance(t *testing.T) { sdktest.RunProxyConformance(t, target(t)) }
 func TestHardening(t *testing.T)   { sdktest.RunProxyHardening(t, target(t)) }
 
 // TestHold keeps the proxy up with 10 routes for a measurement of its memory
-// and idle CPU: PODOS_HOLD_READY and PODOS_HOLD_STOP name the marker files.
+// and idle CPU: ULVO_HOLD_READY and ULVO_HOLD_STOP name the marker files.
 func TestHold(t *testing.T) {
-	ready := os.Getenv("PODOS_HOLD_READY")
+	ready := os.Getenv("ULVO_HOLD_READY")
 	if ready == "" {
-		t.Skip("PODOS_HOLD_READY is not set")
+		t.Skip("ULVO_HOLD_READY is not set")
 	}
-	sdktest.HoldProxy(t, target(t), 10, ready, os.Getenv("PODOS_HOLD_STOP"), 600*time.Second)
+	sdktest.HoldProxy(t, target(t), 10, ready, os.Getenv("ULVO_HOLD_STOP"), 600*time.Second)
 }

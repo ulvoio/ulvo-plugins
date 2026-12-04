@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/h1"
+	"github.com/ulvoio/ulvo-plugins/internal/h1"
 )
 
 // Protocol and names.
@@ -49,17 +49,17 @@ const (
 )
 
 // Headers the proxy sets on a request to a backend and removes from every
-// request of a visitor. No other Podos-* name exists.
+// request of a visitor. No other Ulvo-* name exists.
 const (
-	HeaderRoute  = "Podos-Route"  // the to_daemon key; only to the daemon backend
-	HeaderClient = "Podos-Client" // the visitor's address; only to the daemon backend
-	HeaderScheme = "Podos-Scheme" // "http" or "https"; only to the daemon backend
+	HeaderRoute  = "Ulvo-Route"  // the to_daemon key; only to the daemon backend
+	HeaderClient = "Ulvo-Client" // the visitor's address; only to the daemon backend
+	HeaderScheme = "Ulvo-Scheme" // "http" or "https"; only to the daemon backend
 	// HeaderVia is ViaEdge, and HeaderAccess is the value of the one
 	// Cf-Access-Jwt-Assertion line, on a request of the edge listener to a
 	// daemon route of key "server" that is marked edge (feature "console",
 	// PROTOCOL.md 13.16). Never on another listener or route.
-	HeaderVia    = "Podos-Via"
-	HeaderAccess = "Podos-Access"
+	HeaderVia    = "Ulvo-Via"
+	HeaderAccess = "Ulvo-Access"
 )
 
 // ViaEdge is the only value of HeaderVia.
@@ -96,7 +96,7 @@ type ProxyTable struct {
 	Routes        []ProxyRoute `json:"routes"`
 	// StripHeaders are request header names the proxy removes from every
 	// request of a visitor before it sets its own (lower case). A request
-	// with any header that starts with "podos-" is refused with 400.
+	// with any header that starts with "ulvo-" is refused with 400.
 	StripHeaders []string `json:"strip_headers"`
 	// Auth are the auth records (passwords) that the routes name by id (round
 	// 15f-2, feature "password"). Only the records some sent route names are

@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
-	"github.com/podos-org/podos-plugins/sdk/sdktest"
+	"github.com/ulvoio/ulvo-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk/sdktest"
 )
 
 // Plugin-local tests of round 15f-2 that the conformance suite does not hold:
@@ -193,7 +193,7 @@ func (g *lrig) pluginPID() int {
 			continue
 		}
 		env, err := os.ReadFile("/proc/" + e.Name() + "/environ")
-		if err == nil && strings.Contains(string(env), "PODOS_PLUGIN_DIR="+g.dir+"\x00") {
+		if err == nil && strings.Contains(string(env), "ULVO_PLUGIN_DIR="+g.dir+"\x00") {
 			return p
 		}
 	}
@@ -316,7 +316,7 @@ func (g *lrig) runtime(cmd string) string {
 	}
 	dir := ""
 	for _, kv := range strings.Split(string(env), "\x00") {
-		if v, ok := strings.CutPrefix(kv, "PODOS_PROXY_DIR="); ok {
+		if v, ok := strings.CutPrefix(kv, "ULVO_PROXY_DIR="); ok {
 			dir = v
 		}
 	}
@@ -450,7 +450,7 @@ func TestLocalScriptFailureMarkersAndSecrets(t *testing.T) {
 	if st.ScriptFailures < 2 {
 		t.Errorf("script_failures is %d, want at least 2", st.ScriptFailures)
 	}
-	waitFor(t, 10*time.Second, "the marker", func() bool { return strings.Contains(ctl.Stderr(), "podos-lua-fail") })
+	waitFor(t, 10*time.Second, "the marker", func() bool { return strings.Contains(ctl.Stderr(), "ulvo-lua-fail") })
 	lines, _ := json.Marshal(g.core.ProxyLines("r-pw"))
 	applied, _ := json.Marshal(out)
 	stj, _ := json.Marshal(st)
@@ -490,11 +490,11 @@ func inUse(table string) string {
 // TestHoldRules keeps the proxy up with 32 auth records of 16 users and 256
 // routes that all carry rules (a password on half, a rate, max_requests, cookie
 // flags, a request header), after a request through each, for a measurement of
-// the memory: PODOS_HOLD_READY and PODOS_HOLD_STOP name the marker files.
+// the memory: ULVO_HOLD_READY and ULVO_HOLD_STOP name the marker files.
 func TestHoldRules(t *testing.T) {
-	ready, stop := os.Getenv("PODOS_HOLD_READY"), os.Getenv("PODOS_HOLD_STOP")
+	ready, stop := os.Getenv("ULVO_HOLD_READY"), os.Getenv("ULVO_HOLD_STOP")
 	if ready == "" {
-		t.Skip("PODOS_HOLD_READY is not set")
+		t.Skip("ULVO_HOLD_READY is not set")
 	}
 	g := newLRig(t)
 	addr, _ := backendOK(t, "a", nil)

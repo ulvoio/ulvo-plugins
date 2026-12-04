@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
 )
 
 // The frontend rules of round 15f-2, in the order of a request (design 3):
@@ -93,7 +93,7 @@ func frontendPassword(r func(string), l layout) {
 	r(`http-request set-var(txn.qcu) req.fhdr(authorization),regsub("^[[:blank:]]*[Bb][Aa][Ss][Ii][Cc][[:blank:]]+",),b64dec,field(1,:) if ` + au)
 	r(`http-request set-var-fmt(txn.quk) "%[var(txn.qau)]:%[var(txn.qcu)]" if ` + au)
 	r(fmt.Sprintf(`http-request set-var(txn.qah) var(txn.quk),map_str(%s) if %s`, l.mapPath("auth"), au))
-	r(`http-request lua.podos_auth if ` + au)
+	r(`http-request lua.ulvo_auth if ` + au)
 	// a counted failure raises both locks; the 401 of a credential that was not
 	// asked for is not counted
 	bad := `{ var(txn.auth_bad) -m found }`
@@ -102,8 +102,8 @@ func frontendPassword(r func(string), l layout) {
 	// Fail closed: a counted failure whose entry cannot be made (every entry of
 	// the table is held by a live stream) is answered 503 and never the 401 of a
 	// guess that went uncounted. The zone is named in the next status.
-	r(`http-request lua.podos_zone authfail if ` + bad + ` !{ sc_tracked(0) }`)
-	r(`http-request lua.podos_zone authfail48 if ` + bad + ` { var(txn.qk48) -m found } !{ sc_tracked(1) }`)
+	r(`http-request lua.ulvo_zone authfail if ` + bad + ` !{ sc_tracked(0) }`)
+	r(`http-request lua.ulvo_zone authfail48 if ` + bad + ` { var(txn.qk48) -m found } !{ sc_tracked(1) }`)
 	r(`http-request return status 503 content-type text/plain string "service unavailable\n" if ` + bad + ` !{ sc_tracked(0) }`)
 	r(`http-request return status 503 content-type text/plain string "service unavailable\n" if ` + bad + ` { var(txn.qk48) -m found } !{ sc_tracked(1) }`)
 	r(`http-request sc-inc-gpc0(0) if ` + bad)
@@ -136,7 +136,7 @@ func frontendRate(r func(string), l layout) {
 	r(`http-request track-sc2 var(txn.qrk) table st_rate_m if ` + rt + ` { var(txn.qrp) -m int 60 }`)
 	// Fail closed (round 15f-2 fix, sec L1): a counter that cannot be tracked
 	// answers 503, never a pass.
-	r(`http-request lua.podos_zone rate if ` + rt + ` !{ sc_tracked(2) }`)
+	r(`http-request lua.ulvo_zone rate if ` + rt + ` !{ sc_tracked(2) }`)
 	r(`http-request return status 503 content-type text/plain string "service unavailable\n" if ` + rt + ` !{ sc_tracked(2) }`)
 	r(`http-request set-var(txn.qrc) sc_inc_gpc0(2) if ` + rt)
 	r(`http-request set-var(txn.n) str(rate) if ` + rt + ` ` + over)
@@ -157,7 +157,7 @@ func frontendBusy(r func(string), l layout) {
 	throwTestRules(r, "txn.qbz")
 	busyTestRules(r, busy)
 	r(`http-request track-sc3 var(txn.qbk) table st_busy if ` + bz)
-	r(`http-request lua.podos_zone busy if ` + bz + ` !{ sc_tracked(3) }`)
+	r(`http-request lua.ulvo_zone busy if ` + bz + ` !{ sc_tracked(3) }`)
 	r(`http-request set-var(txn.qbt) sc_trackers(3) if ` + bz)
 	r(`http-request set-var(txn.n) str(busy) if ` + bz + ` !{ var(txn.qbt) -m found }`)
 	r(`http-request set-var(txn.n) str(busy) if ` + bz + ` { var(txn.qbt),sub(txn.qbm) gt 0 }`)
@@ -178,7 +178,7 @@ func frontendRequestHeaders(r func(string), l layout) {
 	}
 	r(fmt.Sprintf(`http-request set-var(txn.qcr) var(txn.id),map_str(%s)`, l.mapPath("ck"))) // read by frontendResponse
 	r(fmt.Sprintf(`http-request set-var(txn.qrq) var(txn.id),map_str(%s)`, l.mapPath("rq")))
-	r(`http-request lua.podos_rq if ` + qr)
+	r(`http-request lua.ulvo_rq if ` + qr)
 	r(`http-request return status 503 content-type text/plain string "service unavailable\n" if ` + qr + ` !{ var(txn.rq_ok) -m found }`)
 	for i, n := range pathrule.RequestHeaderNames {
 		if n.Mode == pathrule.SetOrRemove {
@@ -193,7 +193,7 @@ func frontendRequestHeaders(r func(string), l layout) {
 // script failed (no txn.ck_ok) every Set-Cookie of the answer goes and
 // Cache-Control is no-store: the closed answer.
 func frontendResponse(r func(string), l layout) {
-	r(`http-response lua.podos_resp if { var(txn.qcr) -m found } || { var(txn.qau) -m found }`)
+	r(`http-response lua.ulvo_resp if { var(txn.qcr) -m found } || { var(txn.qau) -m found }`)
 	for _, c := range []string{`{ var(txn.qcr) -m found }`, `{ var(txn.qau) -m found }`} {
 		r(`http-response del-header Set-Cookie if ` + c + ` !{ var(txn.ck_ok) -m found }`)
 		r(`http-response set-header Cache-Control no-store if ` + c + ` !{ var(txn.ck_ok) -m found }`)

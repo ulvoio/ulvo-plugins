@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The conformance group "access" (round 15e, PROTOCOL.md 13.10): what a request

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // ProviderRecord is a record at the (fake) provider behind a dns plugin.
@@ -22,7 +22,7 @@ type ProviderRecord struct {
 	Name  string
 	Type  string
 	Value string
-	// Managed is true when the record carries the plugin's "owned by Podos"
+	// Managed is true when the record carries the plugin's "owned by Ulvo"
 	// mark (a comment or tag at a real provider).
 	Managed bool
 }
@@ -34,7 +34,7 @@ type DNSFixture struct {
 	Zone string
 	// Records lists everything the provider holds now.
 	Records func() []ProviderRecord
-	// Seed adds a record that is not marked as owned by Podos.
+	// Seed adds a record that is not marked as owned by Ulvo.
 	Seed func(ProviderRecord)
 }
 

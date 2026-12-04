@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/podos-org/podos-plugins/internal/h1"
+	"github.com/ulvoio/ulvo-plugins/internal/h1"
 )
 
 // Hook deadlines (protocol section 7). The core closes the connection when
@@ -78,7 +78,7 @@ func (s *server) handlerContext(ctx context.Context, id string) context.Context 
 	return context.WithValue(ctx, keyLogger, l)
 }
 
-// requestID returns the Podos-Request-Id header when it is safe to log and to
+// requestID returns the Ulvo-Request-Id header when it is safe to log and to
 // send back: at most 128 printable ASCII characters.
 func requestID(r *h1.Request) string {
 	id := r.Header.Get(HeaderRequestID)

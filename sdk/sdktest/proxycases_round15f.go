@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podos-org/podos-plugins/internal/adapter"
-	"github.com/podos-org/podos-plugins/internal/adapter/pathrule"
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter"
+	"github.com/ulvoio/ulvo-plugins/internal/adapter/pathrule"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // The conformance group "rules" (round 15f-1, PROTOCOL.md 13.12 and 14): the
@@ -124,7 +124,7 @@ func caseRulesFeaturesHello(t *testing.T, f *pfx) {
 	m := slices.Clone(f.core.opts.Manifest.Features)
 	sort.Strings(m)
 	if !slices.Equal(m, got) {
-		t.Errorf("the manifest's [proxy] features are %v, the hello's are %v: they must be the same names (set ProxyTarget.Manifest.Features from podos-plugin.toml)", f.core.opts.Manifest.Features, h.Features)
+		t.Errorf("the manifest's [proxy] features are %v, the hello's are %v: they must be the same names (set ProxyTarget.Manifest.Features from ulvo-plugin.toml)", f.core.opts.Manifest.Features, h.Features)
 	}
 }
 

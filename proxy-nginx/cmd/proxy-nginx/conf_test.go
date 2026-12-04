@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/podos-org/podos-plugins/sdk"
+	"github.com/ulvoio/ulvo-plugins/sdk"
 )
 
 // A header block of about 30 KiB must fit when header_bytes is 32768: one
@@ -47,7 +47,7 @@ func testConf(t *testing.T) string {
 // Referer; the long text is cut by maps before it is written.
 func TestLogFormatHasNoQueryAndOnlyTwoHeaders(t *testing.T) {
 	txt := testConf(t)
-	i := strings.Index(txt, "log_format podos")
+	i := strings.Index(txt, "log_format ulvo")
 	f := txt[i : i+strings.Index(txt[i:], "';")]
 	for _, bad := range []string{"$request_uri", "$uri", "$args", "$query_string", "$request ", "$http_cookie", "$http_authorization",
 		"$http_x_forwarded_for", "$cookie_", "$sent_http_", "$upstream_http_", "$remote_user", "$request_body"} {
