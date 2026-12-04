@@ -415,7 +415,7 @@ func groupOrder() ruleGroup {
 		return []sdk.ProxyRoute{bk.route("r-0", "shop.test", "", "a"),
 			withAnswer(bk.route("r-st", "shop.test", "/st", "a"), 410, "", false)}
 	})
-	for _, p := range []string{"/.ulvo-act/rule", "/.ulvo-act/", "/.ulvo-tier/x", "/.ulvo-act/rule?x=1", "/.%70odos-act/rule"} {
+	for _, p := range []string{"/.ulvo-act/rule", "/.ulvo-act/", "/.ulvo-tier/x", "/.ulvo-act/rule?x=1", "/.%75lvo-act/rule"} {
 		n := strings.NewReplacer("/", "_", ".", "", "?", "_", "%", "").Replace(p)
 		g.reqs = append(g.reqs, both("order/internal"+n, "order_open", "shop.test", p, answered(404, "", ""))...)
 	}
