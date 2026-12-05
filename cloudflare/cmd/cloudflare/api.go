@@ -269,6 +269,9 @@ func (c *apiClient) once(ctx context.Context, op, method, u string, body []byte)
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, 0, &apiError{Op: op, Status: resp.StatusCode, Msg: "the answer redirects, which is not followed"}
 	}
+	if resp.StatusCode == http.StatusNoContent && len(data) == 0 {
+		return &envelope{Success: true}, 0, nil // the delete of a ruleset answers 204 with no body
+	}
 	var env envelope
 	jerr := json.Unmarshal(data, &env)
 	if resp.StatusCode/100 == 2 && jerr == nil && env.Success {

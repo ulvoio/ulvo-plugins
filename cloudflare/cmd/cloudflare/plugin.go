@@ -108,8 +108,11 @@ type plugin struct {
 	// tunnelStays is what the tunnel's part of the last disconnect left, each
 	// with the provider's error (cleaned); the logins' line quotes it.
 	tunnelStays []string
-	accountID   string
-	tunnelID    string
+	// unreadable holds the zones of this disconnect whose records the token
+	// cannot read, so that each is named once.
+	unreadable map[string]bool
+	accountID  string
+	tunnelID   string
 	// tunnelChecked is set when ownTunnel has seen tunnelID in this run.
 	tunnelChecked bool
 	token         string // memory only: set by the first hello, never written

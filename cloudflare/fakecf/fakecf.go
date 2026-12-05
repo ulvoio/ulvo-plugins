@@ -585,7 +585,7 @@ func (f *Fake) dns(w http.ResponseWriter, r *http.Request, parts []string, q url
 		reply(w, 404, nil, nil, apiErr{7003, "zone not found"})
 		return
 	}
-	if f.denied[PermDNS] {
+	if f.denied[PermDNS] || f.denied[PermDNS+":"+z.Name] {
 		reply(w, 403, nil, nil, apiErr{10000, "Authentication error"})
 		return
 	}

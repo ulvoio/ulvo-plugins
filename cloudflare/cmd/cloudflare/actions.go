@@ -159,6 +159,7 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 		p.sup.stop()
 		p.sup = nil
 	}
+	p.unreadable = map[string]bool{}
 	// The console goes first (14d): its route and record, then Access.
 	var cstays []string
 	if p.tunnelOn && p.api != nil && p.accountID != "" {
@@ -223,6 +224,9 @@ func (p *plugin) removeOwnRecords(ctx context.Context, out sdk.LineWriter) (stay
 		}
 		recs, err := p.api.records(ctx, z.ID, url.Values{"comment.startswith": {p.recordMark()}})
 		if err != nil {
+			if p.skipUnreadable(out, z, err) {
+				continue
+			}
 			stay("DNS records in "+z.Name, err)
 			continue
 		}
@@ -285,6 +289,9 @@ func (p *plugin) disconnectTunnel(ctx context.Context, out sdk.LineWriter) error
 		}
 		recs, err := p.api.records(ctx, z.ID, url.Values{"type": {"CNAME"}, "content": {p.recordTarget()}})
 		if err != nil {
+			if p.skipUnreadable(out, z, err) {
+				continue
+			}
 			stay("DNS records in "+z.Name, err)
 			continue
 		}
@@ -348,6 +355,23 @@ func (p *plugin) disconnectTunnel(ctx context.Context, out sdk.LineWriter) error
 		stay("tunnel "+p.tunnelName(), derr)
 	}
 	return p.staysError(stays)
+}
+
+// skipUnreadable is true for a zone whose records the token has no right to
+// read (the account lists zones the token holds no DNS permission on): no
+// record or rule of ours can be there, so it does not make the run incomplete.
+// It is named once per disconnect.
+func (p *plugin) skipUnreadable(out sdk.LineWriter, z zone, err error) bool {
+	if !forbidden(err) {
+		return false
+	}
+	if !p.unreadable[z.ID] {
+		if p.unreadable != nil {
+			p.unreadable[z.ID] = true
+		}
+		_ = p.say(out, "zone %s: not readable with this token, nothing of ours can be there", z.Name)
+	}
+	return true
 }
 
 func (p *plugin) staysError(stays []string) error {

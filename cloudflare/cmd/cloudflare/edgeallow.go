@@ -72,7 +72,25 @@ type cfRule struct {
 
 type cfRuleset struct {
 	ID    string   `json:"id"`
+	Name  string   `json:"name"`
 	Rules []cfRule `json:"rules"`
+}
+
+// entryName is the name the plugin gives the entry point it creates for a zone
+// that has none; an empty entry point with this name is ours to delete.
+const entryName = "Ulvo custom rules"
+
+// dropEmptyEntry deletes the entry point when it carries our name and holds no
+// rule once the removed ones are gone: then it is ours and empty. A ruleset
+// with any other rule, or with another name, is never touched.
+func (p *plugin) dropEmptyEntry(ctx context.Context, zoneID string, rs *cfRuleset, removed int) error {
+	if rs == nil || rs.Name != entryName || len(rs.Rules)-removed > 0 {
+		return nil
+	}
+	if err := p.api.deleteEntry(ctx, zoneID, rs.ID); err != nil && !isStatus(err, 404) {
+		return err
+	}
+	return nil
 }
 
 // The Rulesets API of a zone's custom rules.
@@ -102,8 +120,13 @@ func ruleBody(expr, desc string) map[string]any {
 // that has none (G3).
 func (c *apiClient) createEntry(ctx context.Context, zoneID, expr, desc string) error {
 	_, err := c.call(ctx, "create custom rules", http.MethodPost, "/zones/"+zoneID+"/rulesets", nil, map[string]any{
-		"name": "Ulvo custom rules", "kind": "zone", "phase": phaseCustom, "rules": []any{ruleBody(expr, desc)},
+		"name": entryName, "kind": "zone", "phase": phaseCustom, "rules": []any{ruleBody(expr, desc)},
 	})
+	return err
+}
+
+func (c *apiClient) deleteEntry(ctx context.Context, zoneID, rulesetID string) error {
+	_, err := c.call(ctx, "delete custom rules", http.MethodDelete, "/zones/"+zoneID+"/rulesets/"+rulesetID, nil, nil)
 	return err
 }
 
@@ -551,6 +574,7 @@ func (p *plugin) syncZone(ctx context.Context, mem *allowMem, w *zoneWork, refus
 			}
 		}
 		delete(mem.held, z.ID)
+		_ = p.dropEmptyEntry(ctx, z.ID, rs, len(ours))
 	case len(ours) == 0 && rs == nil:
 		if write(p.api.createEntry(ctx, z.ID, expr, p.allowDescription())) {
 			mem.held[z.ID] = true
@@ -600,13 +624,23 @@ func (p *plugin) removeEdgeAllow(ctx context.Context, out sdk.LineWriter) (stays
 			}
 			continue
 		}
+		removed := 0
 		for _, r := range p.ownRules(rs) {
 			if err := p.api.deleteRule(ctx, z.ID, rs.ID, r.ID); err != nil && !isStatus(err, 404) {
 				stays = append(stays, "the edge rule in "+z.Name)
 				_ = p.say(out, "stays: the edge rule in %s (%s)", z.Name, clean(err.Error(), p.token))
 				continue
 			}
+			removed++
 			_ = p.say(out, "edge rule removed in %s", z.Name)
+		}
+		if rs != nil && rs.Name == entryName && len(rs.Rules)-removed == 0 {
+			if err := p.dropEmptyEntry(ctx, z.ID, rs, removed); err != nil {
+				stays = append(stays, "the empty rule set "+entryName+" in "+z.Name)
+				_ = p.say(out, "stays: the empty rule set %q in %s (%s)", entryName, z.Name, clean(err.Error(), p.token))
+			} else {
+				_ = p.say(out, "empty rule set %q removed in %s", entryName, z.Name)
+			}
 		}
 		delete(mem.held, z.ID)
 	}

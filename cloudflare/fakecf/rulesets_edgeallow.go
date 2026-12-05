@@ -42,6 +42,7 @@ type Rule struct {
 
 type ruleset struct {
 	ID    string
+	Name  string // "default" when the fake made it for a person's rule
 	Rules []Rule
 }
 
@@ -156,7 +157,11 @@ func rulesetJSON(zone string, rs *ruleset) map[string]any {
 	if rules == nil {
 		rules = []Rule{}
 	}
-	return map[string]any{"id": rs.ID, "name": "default", "kind": "zone", "phase": PhaseCustom, "rules": rules, "zone": zone}
+	name := rs.Name
+	if name == "" {
+		name = "default"
+	}
+	return map[string]any{"id": rs.ID, "name": name, "kind": "zone", "phase": PhaseCustom, "rules": rules, "zone": zone}
 }
 
 // zoneRulesets answers /zones/{id}/rulesets/... . It runs under f.mu.
@@ -183,6 +188,7 @@ func (f *Fake) zoneRulesets(w http.ResponseWriter, r *http.Request, parts []stri
 	// POST /zones/{z}/rulesets: the entry point, with its first rules.
 	case len(parts) == 3 && r.Method == http.MethodPost:
 		var in struct {
+			Name  string `json:"name"`
 			Phase string `json:"phase"`
 			Rules []Rule `json:"rules"`
 		}
@@ -205,11 +211,21 @@ func (f *Fake) zoneRulesets(w http.ResponseWriter, r *http.Request, parts []stri
 			}
 		}
 		rs := f.rulesets.entry(zone, true, mk)
+		rs.Name = in.Name
 		for _, ru := range in.Rules {
 			ru.ID = f.id("rule")
 			rs.Rules = append(rs.Rules, ru)
 		}
 		reply(w, 200, rulesetJSON(zone, rs), nil)
+	// DELETE /zones/{z}/rulesets/{id}: the real API answers 204 with no body.
+	case len(parts) == 4 && r.Method == http.MethodDelete:
+		rs := f.rulesets.entry(zone, false, mk)
+		if rs == nil || rs.ID != parts[3] {
+			reply(w, 404, nil, nil, apiErr{codeNoEntry, "could not find ruleset"})
+			return
+		}
+		delete(f.rulesets.byZone, zone)
+		w.WriteHeader(http.StatusNoContent)
 	// POST /zones/{z}/rulesets/{id}/rules
 	case len(parts) == 5 && parts[4] == "rules" && r.Method == http.MethodPost:
 		rs := f.rulesets.entry(zone, false, mk)
