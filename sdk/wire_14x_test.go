@@ -75,9 +75,14 @@ func TestValidate14xPoints(t *testing.T) {
 		"login without edge": {func() sdk.Plugin { p := base; p.ExtensionPoints = []string{sdk.ExtLogin}; return p }(), false},
 		"rules without edge": {func() sdk.Plugin { p := base; p.ExtensionPoints = []string{sdk.ExtEdgeRules}; return p }(), false},
 		"cache unlisted":     {func() sdk.Plugin { p := base; p.ExtensionPoints = []string{}; p.Cache = fakeCache{}; return p }(), false},
-		"cache":              {func() sdk.Plugin { p := base; p.ExtensionPoints = []string{sdk.ExtCache}; p.Cache = fakeCache{}; return p }(), true},
-		"storage":            {func() sdk.Plugin { p := base; p.Storage = fakeStorage{}; return p }(), true},
-		"storage no code":    {func() sdk.Plugin { p := base; p.ExtensionPoints = []string{sdk.ExtStorage}; return p }(), false},
+		"cache": {func() sdk.Plugin {
+			p := base
+			p.ExtensionPoints = []string{sdk.ExtCache}
+			p.Cache = fakeCache{}
+			return p
+		}(), true},
+		"storage":         {func() sdk.Plugin { p := base; p.Storage = fakeStorage{}; return p }(), true},
+		"storage no code": {func() sdk.Plugin { p := base; p.ExtensionPoints = []string{sdk.ExtStorage}; return p }(), false},
 	} {
 		if err := sdk.ValidateForTest(c.p); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
