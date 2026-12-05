@@ -177,7 +177,12 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 	if terr == nil {
 		cstays = append(cstays, p.removeLogins(ctx, out)...) // login.go
 	} else if p.api != nil && p.accountID != "" {
-		_ = p.say(out, "logins: the tunnel's routes could not be removed first, so the logins' Access objects stay; run disconnect again")
+		why := terr.Error()
+		if len(p.tunnelStays) > 0 {
+			why = strings.Join(p.tunnelStays, "; ")
+		}
+		_ = p.say(out, "stays: the logins' Access objects, removed only after the tunnel's part is complete, which is not: %s", clean(why, p.token))
+		cstays = append(cstays, "the logins' Access objects")
 	}
 	var stays []string
 	if terr == nil || p.api != nil { // without a token the tunnel's part said it all
@@ -188,7 +193,7 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 	case len(stays) == 0:
 		return terr
 	case terr != nil:
-		return p.fail(fmt.Errorf("%s; at Cloudflare stays: %s", terr.Error(), strings.Join(stays, "; ")))
+		return p.fail(fmt.Errorf("%s; also stays: %s", terr.Error(), strings.Join(stays, "; ")))
 	}
 	return p.staysError(stays)
 }
@@ -244,9 +249,12 @@ func (p *plugin) disconnectTunnel(ctx context.Context, out sdk.LineWriter) error
 		return p.fail(fmt.Errorf("cannot reach Cloudflare: %w", err))
 	}
 	var stays []string
+	p.tunnelStays = nil
 	stay := func(what string, err error) {
 		stays = append(stays, what)
-		_ = p.say(out, "stays: %s (%s)", what, clean(err.Error(), p.token))
+		why := clean(err.Error(), p.token)
+		p.tunnelStays = append(p.tunnelStays, what+" ("+why+")")
+		_ = p.say(out, "stays: %s (%s)", what, why)
 	}
 	if p.accountID == "" {
 		_ = p.say(out, "no account was ever found: nothing was made at Cloudflare")

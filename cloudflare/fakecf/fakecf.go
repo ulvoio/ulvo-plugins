@@ -85,6 +85,8 @@ type Fake struct {
 	calls   []Call
 	seq     int
 	denied  map[string]bool // permission name -> denied (403, code 10000)
+	// purgeDenied401 is the error code of a denied purge that answers 401.
+	purgeDenied401 int
 	// Throttle429 is how many of the next calls answer 429 (Retry-After: 0).
 	throttle429 int
 	// fail1022 is how many deletes of a tunnel answer 1022 even without
@@ -171,6 +173,14 @@ func (f *Fake) SetToken(token string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Token = token
+}
+
+// DenyPurgeAs401 makes a denied cache purge answer HTTP 401 with the given
+// Cloudflare error code, as the real API does (0: no change, 403).
+func (f *Fake) DenyPurgeAs401(code int) {
+	f.mu.Lock()
+	f.purgeDenied401 = code
+	f.mu.Unlock()
 }
 
 // Deny makes the calls that need the permission answer 403.

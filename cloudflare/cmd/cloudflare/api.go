@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -38,6 +39,9 @@ type apiError struct {
 	Status int
 	Code   int
 	Msg    string
+	// perm is set by the client when a 401 is a missing permission and not an
+	// invalid token (see forbidden).
+	perm bool
 }
 
 func (e *apiError) Error() string {
@@ -67,7 +71,16 @@ func isCode(err error, code int) bool {
 }
 
 // forbidden is a missing permission (or a token that is not valid for it).
-func forbidden(err error) bool { return isStatus(err, 403) }
+// Cloudflare answers some calls without the permission (the cache purge) with
+// HTTP 401, code 10000, not 403. What decides that a 401 is a missing
+// permission and not a bad token: the call is not the token's own check, and
+// either the answer carries code 10000 or this process has verified the token
+// as valid already (apiClient.verified). The check's own 401 stays an invalid
+// token (connect says so).
+func forbidden(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && (ae.Status == 403 || ae.perm)
+}
 
 // apiClient is the plugin's one connection to Cloudflare's API. The token is
 // kept in this struct only; it goes into the Authorization header of a
@@ -79,6 +92,9 @@ type apiClient struct {
 	// sleep waits for a back-off; tests replace it.
 	sleep func(ctx context.Context, d time.Duration) error
 	now   func() time.Time
+
+	// verified is set when the token passed its check in this process.
+	verified atomic.Bool
 
 	mu    sync.Mutex
 	times []time.Time
@@ -265,6 +281,7 @@ func (c *apiClient) once(ctx context.Context, op, method, u string, body []byte)
 	} else if jerr != nil {
 		ae.Msg = "the answer is not Cloudflare's JSON"
 	}
+	ae.perm = resp.StatusCode == 401 && op != "token verify" && (ae.Code == 10000 || c.verified.Load())
 	var wait time.Duration
 	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s >= 0 {
 		wait = time.Duration(s) * time.Second

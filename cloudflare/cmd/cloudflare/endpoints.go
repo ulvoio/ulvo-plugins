@@ -41,9 +41,10 @@ func (c *apiClient) verifyToken(ctx context.Context, accountID string) error {
 	if err != nil && accountID != "" && (isStatus(err, 401) || isStatus(err, 403)) {
 		// An account-owned token is verified through its account.
 		if err2 := c.verifyPath(ctx, "/accounts/"+accountID+"/tokens/verify"); err2 == nil {
-			return nil
+			err = nil
 		}
 	}
+	c.verified.Store(err == nil)
 	return err
 }
 

@@ -49,6 +49,10 @@ func (f *Fake) purgeCache(w http.ResponseWriter, r *http.Request, parts []string
 		reply(w, 405, nil, nil, apiErr{10405, "Method not allowed"})
 		return
 	}
+	if f.denied[PermCachePurge] && f.purgeDenied401 != 0 {
+		reply(w, 401, nil, nil, apiErr{f.purgeDenied401, "Authentication error"})
+		return
+	}
 	if f.denied[PermCachePurge] {
 		reply(w, 403, nil, nil, apiErr{10000, "Authentication error"})
 		return

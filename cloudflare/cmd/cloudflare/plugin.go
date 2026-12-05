@@ -105,8 +105,11 @@ type plugin struct {
 	connection string
 	edgeTarget string
 	tunnelOn   bool
-	accountID  string
-	tunnelID   string
+	// tunnelStays is what the tunnel's part of the last disconnect left, each
+	// with the provider's error (cleaned); the logins' line quotes it.
+	tunnelStays []string
+	accountID   string
+	tunnelID    string
 	// tunnelChecked is set when ownTunnel has seen tunnelID in this run.
 	tunnelChecked bool
 	token         string // memory only: set by the first hello, never written

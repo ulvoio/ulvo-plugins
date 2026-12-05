@@ -328,7 +328,10 @@ func (p *plugin) convergeEdgeAllow(ctx context.Context, r sdk.EdgeRequest, res *
 	mem.mu.Lock()
 	defer mem.mu.Unlock()
 	if len(r.Rules) == 0 && len(mem.held) == 0 && len(mem.checked) > 0 {
-		return // at rest: nothing to write and nothing held
+		// At rest: nothing to write and nothing held; the counts of an
+		// earlier converge no longer describe anything.
+		mem.rules, mem.refused = 0, 0
+		return
 	}
 	state := map[string]string{} // rule id -> the first reason it is refused
 	refuse := func(id, why string) {
@@ -579,6 +582,7 @@ func (p *plugin) removeEdgeAllow(ctx context.Context, out sdk.LineWriter) (stays
 	if err != nil {
 		if len(mem.held) > 0 {
 			stays = append(stays, "the edge rules (the zones cannot be read)")
+			_ = p.say(out, "stays: the edge rules (the zones cannot be read: %s)", clean(err.Error(), p.token))
 		}
 		return stays
 	}
@@ -592,14 +596,14 @@ func (p *plugin) removeEdgeAllow(ctx context.Context, out sdk.LineWriter) (stays
 		if err != nil {
 			if !forbidden(err) || mem.held[z.ID] {
 				stays = append(stays, "the edge rule in "+z.Name)
-				_ = p.say(out, "stays: the edge rule in %s (%s)", z.Name, err)
+				_ = p.say(out, "stays: the edge rule in %s (%s)", z.Name, clean(err.Error(), p.token))
 			}
 			continue
 		}
 		for _, r := range p.ownRules(rs) {
 			if err := p.api.deleteRule(ctx, z.ID, rs.ID, r.ID); err != nil && !isStatus(err, 404) {
 				stays = append(stays, "the edge rule in "+z.Name)
-				_ = p.say(out, "stays: the edge rule in %s (%s)", z.Name, err)
+				_ = p.say(out, "stays: the edge rule in %s (%s)", z.Name, clean(err.Error(), p.token))
 				continue
 			}
 			_ = p.say(out, "edge rule removed in %s", z.Name)
