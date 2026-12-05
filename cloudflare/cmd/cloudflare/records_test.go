@@ -60,10 +60,10 @@ func wantAnswer(t *testing.T, got []sdk.EdgeAnswer, i int, kind, detail string) 
 	}
 }
 
-func TestHelloListsThreePointsAndTheConnectionID(t *testing.T) {
+func TestHelloListsItsPointsAndTheConnectionID(t *testing.T) {
 	e := offEnv(t)
 	h := e.core.Hellos()
-	if len(h) == 0 || strings.Join(h[0].ExtensionPoints, ",") != "edge,dns,certificates" {
+	if len(h) == 0 || strings.Join(h[0].ExtensionPoints, ",") != "edge,dns,certificates,login,edge-rules,cache,storage" {
 		t.Fatalf("hello: %+v", h)
 	}
 	if e.p.connID != connectionID {

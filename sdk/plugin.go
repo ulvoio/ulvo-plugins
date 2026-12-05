@@ -67,6 +67,10 @@ type Plugin struct {
 	Proxy ProxyProvider
 	// Edge implements the edge extension point (protocol 0.4).
 	Edge EdgeProvider
+	// Cache implements the point "cache" (round 14f, cache.go).
+	Cache CacheProvider
+	// Storage implements the point "storage" (round 14h, storage.go).
+	Storage StorageProvider
 
 	// ConfigChanged applies a configuration. The runtime calls it once with
 	// the configuration of the hello answer before any hook is served, then
@@ -107,6 +111,12 @@ func (p Plugin) effective() Plugin {
 		if p.Certificates != nil {
 			p.ExtensionPoints = append(p.ExtensionPoints, ExtCertificates)
 		}
+		if p.Cache != nil {
+			p.ExtensionPoints = append(p.ExtensionPoints, ExtCache)
+		}
+		if p.Storage != nil {
+			p.ExtensionPoints = append(p.ExtensionPoints, ExtStorage)
+		}
 	}
 	return p
 }
@@ -142,6 +152,18 @@ func (p Plugin) validate() error {
 			if p.Edge == nil {
 				return errors.New(`sdk: extension point "edge" is listed but Edge is not set`)
 			}
+		case ExtLogin, ExtEdgeRules: // fields of edge/converge
+			if p.Edge == nil {
+				return fmt.Errorf("sdk: extension point %q is listed but Edge is not set", ep)
+			}
+		case ExtCache:
+			if p.Cache == nil {
+				return errors.New(`sdk: extension point "cache" is listed but Cache is not set`)
+			}
+		case ExtStorage:
+			if p.Storage == nil {
+				return errors.New(`sdk: extension point "storage" is listed but Storage is not set`)
+			}
 		case ExtIngressPolicy, ExtFirewallSources: // publish-only: no hooks
 		default:
 			return fmt.Errorf("sdk: unknown extension point %q", ep)
@@ -158,6 +180,12 @@ func (p Plugin) validate() error {
 	}
 	if p.Edge != nil && !slices.Contains(p.ExtensionPoints, ExtEdge) {
 		return errors.New(`sdk: Edge is set but extension point "edge" is not listed`)
+	}
+	if p.Cache != nil && !slices.Contains(p.ExtensionPoints, ExtCache) {
+		return errors.New(`sdk: Cache is set but extension point "cache" is not listed`)
+	}
+	if p.Storage != nil && !slices.Contains(p.ExtensionPoints, ExtStorage) {
+		return errors.New(`sdk: Storage is set but extension point "storage" is not listed`)
 	}
 	for name, fn := range p.Actions {
 		if !actionPattern.MatchString(name) || name == "help" {

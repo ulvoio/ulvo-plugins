@@ -25,7 +25,7 @@ func TestConformance(t *testing.T) {
 	tg := sdktest.Target{
 		Manifest: sdktest.Manifest{
 			Name: pluginName, Version: pluginVersion, Protocols: []string{sdk.ProtocolVersion},
-			ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
+			ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates, sdk.ExtLogin, sdk.ExtEdgeRules, sdk.ExtCache, sdk.ExtStorage},
 			Capabilities:    []string{sdk.CapEdge, sdk.CapDNS, sdk.CapCertificates},
 			Config:          []sdktest.ConfigField{{Name: "api_token", Type: "secret"}, {Name: "secrets", Type: "secret"}},
 			Actions:         []string{"connect", "status", "disconnect", "console"},

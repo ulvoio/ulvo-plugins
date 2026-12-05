@@ -109,6 +109,12 @@ type Fake struct {
 	// accessStatus and configPutFail are the faults of access.go.
 	accessStatus  int
 	configPutFail bool
+	// Rounds 14e to 14h: each round's state, in its own file (login.go,
+	// purge.go, rulesets_edgeallow.go, r2.go).
+	login     loginState
+	purges    purgeState
+	rulesets  rulesetState
+	r2buckets r2State
 	// Redirect makes every call answer 302 to this address.
 	Redirect string
 	// ServerAddr is the address Server listens on (127.0.0.1:port).
@@ -503,7 +509,13 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch {
 	case path == "/user/tokens/verify":
-		reply(w, 200, map[string]any{"id": "tok1", "status": "active"}, nil)
+		reply(w, 200, map[string]any{"id": f.tokenID(), "status": "active"}, nil) // tokenID: r2.go
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "purge_cache":
+		f.purgeCache(w, r, parts, body) // round 14f (purge.go)
+	case len(parts) >= 3 && parts[0] == "zones" && parts[2] == "rulesets":
+		f.zoneRulesets(w, r, parts, q, body) // round 14g (rulesets_edgeallow.go)
+	case len(parts) >= 4 && parts[0] == "accounts" && parts[2] == "r2" && parts[3] == "buckets":
+		f.r2Buckets(w, r, parts, q, body) // round 14h (r2.go)
 	case path == "/zones" && r.Method == "GET":
 		f.listZones(w, q)
 	case len(parts) >= 3 && parts[0] == "zones" && parts[2] == "dns_records":

@@ -132,6 +132,10 @@ func (p *plugin) statusRecords(ctx context.Context, out sdk.LineWriter, zones []
 }
 
 func (p *plugin) statusTail(out sdk.LineWriter) error {
+	p.statusLogins(out)    // round 14e (login.go)
+	p.statusPurge(out)     // round 14f (purge.go)
+	p.statusEdgeAllow(out) // round 14g (edgeallow.go)
+	p.statusBackupR2(out)  // round 14h (backup_r2.go)
 	_ = p.say(out, "last error: %s", orNone(p.lastErr))
 	return nil
 }
@@ -160,11 +164,20 @@ func (p *plugin) disconnect(ctx context.Context, _ sdk.Args, out sdk.LineWriter)
 	if p.tunnelOn && p.api != nil && p.accountID != "" {
 		cstays = p.removeConsole(ctx, out, "", false)
 	}
+	// Round 14g: each zone's edge rule (last before the records, 14g section 4).
+	cstays = append(cstays, p.removeEdgeAllow(ctx, out)...) // edgeallow.go
 	var terr error
 	if p.tunnelOn {
 		terr = p.disconnectTunnel(ctx, out)
 	} else {
 		_ = p.say(out, "the tunnel is off: no tunnel was made")
+	}
+	// Round 14e (E4, fix list row 15): the logins' Access objects go after
+	// the tunnel's routes; while the tunnel could not be removed they stay.
+	if terr == nil {
+		cstays = append(cstays, p.removeLogins(ctx, out)...) // login.go
+	} else if p.api != nil && p.accountID != "" {
+		_ = p.say(out, "logins: the tunnel's routes could not be removed first, so the logins' Access objects stay; run disconnect again")
 	}
 	var stays []string
 	if terr == nil || p.api != nil { // without a token the tunnel's part said it all

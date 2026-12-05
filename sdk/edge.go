@@ -56,6 +56,10 @@ type EdgeRequest struct {
 	// Console is set only for the default connection with the console on
 	// (round 14d); its host is NOT in Hosts.
 	Console *ConsoleWant `json:"console,omitempty"`
+	// Rules are the allow lists to copy to the edge (round 14g,
+	// edgerules.go), the full desired state of this connection; sent only to
+	// a plugin with the point "edge-rules".
+	Rules []EdgeRule `json:"rules,omitempty"`
 }
 
 // ConsoleWant is what the converge must prove before it routes the own domain.
@@ -96,6 +100,9 @@ type EdgeHost struct {
 	// anything for it, and never deletes a record of its own that exists for
 	// it (PROTOCOL.md 18.4). Optional and additive: protocol stays 0.4.
 	Keep bool `json:"keep,omitempty"`
+	// Login asks for a login in front of the host (round 14e, login.go); sent
+	// only to a plugin with the point "login".
+	Login *LoginWant `json:"login,omitempty"`
 }
 
 // EdgeResponse is the answer of edge/converge.
@@ -106,6 +113,8 @@ type EdgeResponse struct {
 	Sources []string `json:"sources,omitempty"`
 	// Console answers EdgeRequest.Console; nil when none was asked.
 	Console *ConsoleAnswer `json:"console,omitempty"`
+	// Rules answers EdgeRequest.Rules (round 14g, edgerules.go).
+	Rules []EdgeRuleAnswer `json:"rules,omitempty"`
 }
 
 // EdgeAnswer is the state of one host.
@@ -114,6 +123,11 @@ type EdgeAnswer struct {
 	Kind   string `json:"kind"` // edge, outside, pending, refused, proxied, direct
 	Detail string `json:"detail,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Login answers EdgeHost.Login (round 14e): LoginOn, LoginPending or
+	// LoginRefused, the reason in Error. LoginHash is LoginHashOf of the list
+	// the plugin READ BACK from the provider.
+	Login     string `json:"login,omitempty"`
+	LoginHash string `json:"login_hash,omitempty"`
 }
 
 // ActionRequest is the body of the action hook (section 7.1).

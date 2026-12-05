@@ -41,6 +41,13 @@ const (
 	// ExtEdge is the point of a provider that brings visitors to the proxy's
 	// edge listener (protocol 0.4, edge.go).
 	ExtEdge = "edge"
+	// The points of rounds 14e to 14h (the core's providerwire has the same).
+	// login and edge-rules are fields of edge/converge and need Edge; cache
+	// and storage have hooks of their own (cache.go, storage.go).
+	ExtLogin     = "login"
+	ExtEdgeRules = "edge-rules"
+	ExtCache     = "cache"
+	ExtStorage   = "storage"
 
 	CapEdge            = "edge"
 	CapDNS             = "dns"

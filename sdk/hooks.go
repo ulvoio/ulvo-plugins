@@ -27,6 +27,8 @@ const (
 	dnsCleanupDeadline    = 60 * time.Second
 	convergeDeadline      = 120 * time.Second
 	signDeadline          = 60 * time.Second
+	cachePurgeDeadline    = 30 * time.Second
+	storageEnsureDeadline = 60 * time.Second
 
 	maxLineBytes = 64 << 10
 	maxIDLen     = 128
@@ -118,6 +120,10 @@ func (s *server) handle(w *h1.ResponseWriter, r *h1.Request) {
 		s.serveIf(s.p.DNS != nil, w, r, name, dnsCleanupDeadline, s.dnsCleanup)
 	case "certificates/sign":
 		s.serveIf(s.p.Certificates != nil, w, r, name, signDeadline, s.sign)
+	case "cache/purge":
+		s.serveIf(s.p.Cache != nil, w, r, name, cachePurgeDeadline, s.cachePurge)
+	case "storage/ensure":
+		s.serveIf(s.p.Storage != nil, w, r, name, storageEnsureDeadline, s.storageEnsure)
 	default:
 		if action, ok := strings.CutPrefix(name, "action/"); ok {
 			s.serveAction(w, r, action)

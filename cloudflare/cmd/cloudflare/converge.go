@@ -120,10 +120,17 @@ func (p *plugin) ConvergeEdge(ctx context.Context, r sdk.EdgeRequest) (sdk.EdgeR
 	// The console's proof comes first: the own domain is routed only when
 	// the Access application in front of it has been seen.
 	run := p.prepareConsole(ctx, &r)
+	// Round 14e: the logins' Access objects before the routes and the CNAMEs
+	// (fix list row 15); their answers and the sweep after.
+	logins := p.prepareLogins(ctx, r) // login.go
 	res, err := p.converge(ctx, r)
 	p.preserve = nil
 	if err == nil {
 		p.finishConsole(run, &res)
+		// Rounds 14e and 14g, after the hosts are settled: the logins in
+		// front of edge hosts and the zones' edge rules.
+		p.finishLogins(ctx, logins, &res) // login.go
+		p.convergeEdgeAllow(ctx, r, &res) // edgeallow.go
 		for _, h := range kept {
 			res.Hosts = append(res.Hosts, sdk.EdgeAnswer{Host: lower(strings.TrimSpace(h.Host)), Kind: sdk.EdgeKindOutside,
 				Detail: "this domain's tls is not auto: the tunnel carries only auto domains"})

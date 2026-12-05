@@ -118,6 +118,10 @@ func (p *plugin) convergeRecords(ctx context.Context, r sdk.EdgeRequest, hosts [
 		}
 		return sdk.EdgeResponse{}, err
 	}
+	// known is the count before the cut: the look for a new zone below compares
+	// with it (compared with the cut list, a token with more zones than
+	// maxScanZones made this function call itself without end).
+	known := len(zones)
 	if len(zones) > maxScanZones {
 		zones = zones[:maxScanZones]
 	}
@@ -135,7 +139,7 @@ func (p *plugin) convergeRecords(ctx context.Context, r sdk.EdgeRequest, hosts [
 		}
 	}
 	if anyOutside {
-		if fresh, err := p.tokenZones(ctx, true); err == nil && len(fresh) != len(zones) {
+		if fresh, err := p.tokenZones(ctx, true); err == nil && len(fresh) != known {
 			return p.converge(ctx, r) // a zone was added since the last look
 		}
 	}

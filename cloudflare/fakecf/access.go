@@ -299,6 +299,11 @@ func (f *Fake) access(w http.ResponseWriter, r *http.Request, parts []string, bo
 	if len(parts) > 4 {
 		id = parts[4]
 	}
+	// Round 14e (login.go): what the login needs beyond the console's
+	// collections, such as revoking an application's sessions.
+	if f.accessLogin(w, r, parts, body) {
+		return
+	}
 	switch res {
 	case "organizations":
 		if r.Method != "GET" || id != "" {

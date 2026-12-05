@@ -143,8 +143,10 @@ func newPlugin(o options) *plugin {
 func (p *plugin) sdkPlugin() sdk.Plugin {
 	return sdk.Plugin{
 		Name: pluginName, Version: pluginVersion,
-		ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates},
-		Edge:            p, DNS: p, Certificates: p, ConfigChanged: p.configChanged,
+		// Rounds 14e to 14h add login, edge-rules, cache and storage; a core
+		// that does not ask for them ignores them.
+		ExtensionPoints: []string{sdk.ExtEdge, sdk.ExtDNS, sdk.ExtCertificates, sdk.ExtLogin, sdk.ExtEdgeRules, sdk.ExtCache, sdk.ExtStorage},
+		Edge:            p, DNS: p, Certificates: p, Cache: p, Storage: p, ConfigChanged: p.configChanged,
 		Actions: map[string]sdk.Action{"connect": p.connect, "status": p.status, "disconnect": p.disconnect, "console": p.console},
 	}
 }
@@ -491,6 +493,10 @@ func (p *plugin) leftovers(ctx context.Context, out sdk.LineWriter, zones []zone
 			}
 		}
 	}
+	// Rounds 14e, 14g, 14h: objects of another server id (never removed).
+	p.leftoverLogins(ctx, say)           // login.go
+	p.leftoverEdgeAllow(ctx, zones, say) // edgeallow.go
+	p.leftoverBuckets(ctx, say)          // backup_r2.go
 	if n > maxLeftoverLines {
 		_ = p.say(out, "and %d more leftovers", n-maxLeftoverLines)
 	}
