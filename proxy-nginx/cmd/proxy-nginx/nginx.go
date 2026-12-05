@@ -96,6 +96,9 @@ func (n *nginx) start() error {
 	err = cmd.Start()
 	if err == nil {
 		n.pid.Store(int64(cmd.Process.Pid))
+		if e := noBlockOnLog(pw); e != nil {
+			fmt.Fprintf(os.Stderr, "proxy-nginx: log pipe stays blocking: %v\n", e)
+		}
 	}
 	n.startMu.Unlock()
 	_ = pw.Close()
@@ -104,7 +107,7 @@ func (n *nginx) start() error {
 		return err
 	}
 	out := &markWriter{w: os.Stderr, counts: &n.marks, workers: n.workerDied}
-	go func() { adapter.FilterKeys(pr, out, n.busy, func() { n.logLost.Add(1) }); _ = pr.Close() }()
+	go func() { copyLog(pr, out, n.busy, func() { n.logLost.Add(1) }); _ = pr.Close() }()
 	n.since = time.Now()
 	n.done = make(chan struct{})
 	done := n.done

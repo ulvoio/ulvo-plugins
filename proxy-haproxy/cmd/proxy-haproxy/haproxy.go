@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -117,6 +118,9 @@ func (h *haproxy) fork(args []string) (*child, error) {
 	c := &child{done: make(chan struct{})}
 	if err == nil {
 		c.pid = cmd.Process.Pid
+		if e := noBlockOnLog(pw); e != nil {
+			fmt.Fprintf(os.Stderr, "proxy-haproxy: log pipe stays blocking: %v\n", e)
+		}
 	}
 	h.startMu.Unlock()
 	_ = pw.Close()
