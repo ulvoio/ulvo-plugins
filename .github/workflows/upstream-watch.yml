@@ -5,9 +5,11 @@ name: upstream-watch
 # library/nginx, the image index) for it. It reads the Dockerfile's one
 # "FROM ...@sha256:... AS upstream" line; the Go build stage is never touched.
 #   - UPSTREAM behind: a pull request changes UPSTREAM and the Dockerfile's
-#     digest, and starts check.yml and proxy-image.yml (publish=false) on its
-#     branch, so the proxy is built, scanned and tested against the real
-#     proxy before anyone merges. Nothing is released by this workflow.
+#     digest, and starts the plugin's own pipeline (<folder>.yml, for example
+#     proxy-haproxy.yml, with publish=false) on its branch, so the proxy is
+#     built, scanned and tested against the real proxy before anyone merges.
+#     check.yml is not started: it does not run for a change of only UPSTREAM
+#     and a Dockerfile (its path filter). Nothing is released by this workflow.
 #   - The project has a newer release but the official image does not yet:
 #     nothing happens; the next day asks again.
 #   - A new stable or LTS LINE (nginx 1.32, HAProxy 3.6): an issue. A line is a
@@ -17,9 +19,19 @@ name: upstream-watch
 #
 # Repository settings this needs (Settings > Actions > General > Workflow
 # permissions): "Allow GitHub Actions to create and approve pull requests".
-# A pull request opened with GITHUB_TOKEN does not start workflows by itself,
-# which is why the checks are started below with workflow_dispatch (a run that
-# the token may start) and show up on the branch's head commit.
+# A pull request opened with GITHUB_TOKEN does create the pull_request runs of
+# the plugin's pipeline, but GitHub holds them as "action_required" until a
+# user with write access approves them (GitHub Docs, "Events that trigger
+# workflows": runs for a pull request that a workflow with GITHUB_TOKEN creates
+# need approval from a user with write access). The documented approve endpoint
+# (POST /repos/{owner}/{repo}/actions/runs/{run_id}/approve) is for pull
+# requests from public forks and takes a classic token with the repo scope, not
+# this workflow's token, so it is not used. The run that really runs is the one
+# started below with workflow_dispatch (an event the token may start); it shows
+# on the branch's head commit. The held pull_request run stays in the list,
+# unstarted, until someone approves or deletes it. The way to one set of runs
+# only is to open the pull request with a token that is not GITHUB_TOKEN (a
+# GitHub App or a fine-grained token) and drop the dispatch below.
 
 on:
   schedule:
@@ -135,8 +147,7 @@ jobs:
           git add "${PROXY}/UPSTREAM" "${PROXY}/Dockerfile"
           git commit -m "${PROXY}: follow upstream ${VERSION} (${DIGEST})"
           git push origin "${branch}"
-          body="Upstream moved: ${OLD_VERSION} to ${VERSION}, official image digest ${DIGEST}. Changes UPSTREAM and the FROM line of the Dockerfile only. The checks below (check, proxy-image with publish=false) build the image, scan it and run the conformance and hardening tests against the real proxy. Merge only when they are green; the merge to main publishes the image (proxy-image.yml), and the digest then goes into an Ulvo release."
+          body="Upstream moved: ${OLD_VERSION} to ${VERSION}, official image digest ${DIGEST}. Changes UPSTREAM and the FROM line of the Dockerfile only. The check below (the ${PROXY} pipeline, started with publish=false) builds the image, scans it and runs the conformance and hardening tests against the real proxy. Merge only when it is green; the merge to main publishes the image (${PROXY}.yml), and the digest then goes into an Ulvo release."
           gh pr create --base main --head "${branch}" \
             --title "${PROXY}: follow upstream ${VERSION}" --body "${body}"
-          gh workflow run check.yml --ref "${branch}"
-          gh workflow run proxy-image.yml --ref "${branch}" -f publish=false
+          gh workflow run "${PROXY}.yml" --ref "${branch}" -f publish=false

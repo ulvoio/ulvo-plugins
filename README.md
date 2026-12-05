@@ -55,16 +55,34 @@ one. Plugins and SDK are versioned together for now.
 5. Keep `main_test.go` green. It runs the conformance suite.
 6. Build the image with the `Dockerfile` (static binary, `FROM scratch`,
    non-root user).
+7. Give the plugin its own pipeline: copy `.github/workflows/proxy-nginx.yml`
+   to `.github/workflows/<folder>.yml`, and change the workflow name, the
+   folder in both `paths:` lists and `plugin:`. `make tools-test` fails until
+   a folder with a `Dockerfile` has that file (see "Pipelines").
 
 Rules every plugin follows (the suite checks most of them): the configuration
 arrives in `hello`, never in the environment; never log a secret, and never
 put one in an error message; every hook is safe to repeat with the same
 `operation_id`; stop the work when the context is cancelled.
 
+## Pipelines
+
+Every plugin has its own GitHub Actions pipeline, named after its folder:
+`proxy-nginx.yml`, `proxy-haproxy.yml`, `cloudflare.yml`. Each runs only when
+its folder or the shared code (`sdk/`, `internal/`, `tools/`, `go.mod`,
+`go.sum`) changes, so a HAProxy version bump builds, tests and publishes only
+HAProxy. They are thin: the steps (build, SBOM, scan, tests, and on `main`
+push by digest, sign and attest) are in the reusable
+`.github/workflows/proxy-image.yml`. `check.yml` runs `make check` and
+`make tools-test` for changes of Go code, `tools/` and the workflows.
+`upstream-watch.yml` opens a pull request when an upstream release is
+available and starts the plugin's pipeline on its branch.
+
 ## Run the tests
 
 ```text
 make check    # gofmt check, go vet ./..., go test -race ./...
+make tools-test    # the tools' tests and the one-pipeline-per-plugin guard
 ```
 
 The tests use temporary directories only. The conformance suite runs the

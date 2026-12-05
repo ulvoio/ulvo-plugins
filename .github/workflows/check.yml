@@ -2,13 +2,43 @@ name: check
 
 # gofmt, go vet and go test (the Makefile's `check`) on GitHub's own runners,
 # plus the shell scripts of tools/ and their tests. The images are built and
-# tested by proxy-image.yml.
+# tested by each plugin's own pipeline (proxy-nginx.yml, proxy-haproxy.yml,
+# cloudflare.yml, all calling proxy-image.yml).
+#
+# It runs only for a change it can see: Go sources, go.mod and go.sum, the
+# Makefile, tools/ (scripts and their saved answers in tools/testdata), the
+# testdata folders of Go tests, ulvo-plugin.toml (template/main_test.go reads
+# it) and the workflow files (tools/test-pipelines.sh reads them). The tests
+# read no Dockerfile contents, no UPSTREAM file, no index.json and no
+# documentation (tools/test-upstream-watch.sh uses its own copies in
+# tools/testdata). So a change of only those, an upstream-watch pull request
+# for one, starts no run of this workflow. The one gap: a NEW folder with a
+# Dockerfile and no Go file or ulvo-plugin.toml would not start it; the guard
+# runs on the next change of any of the paths above.
 
 on:
   push:
     branches: [main]
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'tools/**'
+      - '**/testdata/**'
+      - '**/ulvo-plugin.toml'
+      - '.github/workflows/**'
   pull_request:
     branches: [main]
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'tools/**'
+      - '**/testdata/**'
+      - '**/ulvo-plugin.toml'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -51,7 +81,7 @@ jobs:
       # all the cases (it has its own fault hooks). The cases of proxy-nginx
       # and proxy-haproxy need the real proxy, which this runner has not, and
       # skip. The adapters, built WITHOUT -tags ulvotest, are tested by
-      # proxy-image.yml inside the images; the fault cases run there once
+      # each plugin's pipeline (proxy-image.yml) inside the images; the fault cases run there once
       # against an adapter built with the tag (tools/test-image.sh).
       - name: make check
         run: make check

@@ -1,9 +1,18 @@
 name: proxy-image
 
-# Builds, tests, scans, publishes and signs the plugin image of every proxy-*
-# folder that has a Dockerfile (proxy-nginx, proxy-haproxy: a new folder needs
-# no change here) and of the provider plugin folder cloudflare (same Dockerfile
-# rules, its own test step).
+# REUSABLE workflow: builds, tests, scans, publishes and signs the image of ONE
+# plugin folder (proxy-nginx, proxy-haproxy, cloudflare). It is called by the
+# plugin's own pipeline, the thin workflow named after the folder
+# (proxy-nginx.yml, proxy-haproxy.yml, cloudflare.yml), which decides WHEN it
+# runs (the paths of that plugin and of the shared code) and whether to publish.
+# A new plugin folder with a Dockerfile needs its own caller file; `make
+# tools-test` fails until it has one (tools/test-pipelines.sh).
+#
+# This file keeps its name on purpose: the keyless signature's certificate
+# names the workflow file that holds the signing job. For a job in a reusable
+# workflow that is THIS file (the claim job_workflow_ref), not the caller, so
+# the identity of every published image stays
+# .../.github/workflows/proxy-image.yml@refs/heads/main. Do not rename it.
 #
 # What each folder's Dockerfile must give (build context: the repository root):
 #   - every FROM pinned BY DIGEST (golang for the adapter, and the project's
@@ -20,92 +29,49 @@ name: proxy-image
 # gets an arm64 matrix entry on a native arm64 runner and the image is built
 # for both platforms (the arm64 part under QEMU, which the image job installs).
 #
-# Order: test (per folder and architecture: build, SBOM, scan that fails on a
-# fixable HIGH or CRITICAL finding, conformance and hardening tests against the
-# image's own proxy) -> image (multi-platform build into an OCI archive; only on
-# main: push BY DIGEST, check it is the tested archive's digest, sign, attest the
-# SBOMs, verify). Nothing is pushed unless every test job is green. A run on a
-# branch, a pull request or with publish=false builds and tests and pushes
-# nothing.
+# Order: test (per architecture: build, SBOM, scan that fails on a fixable HIGH
+# or CRITICAL finding, conformance and hardening tests against the image's own
+# proxy) -> image (multi-platform build into an OCI archive; only when the
+# caller passes publish=true, which it does on main only: push BY DIGEST, check
+# it is the tested archive's digest, sign, attest the SBOMs, verify). Nothing is
+# pushed unless every test job is green. A run on a branch, a pull request or
+# with publish=false builds and tests and pushes nothing.
+#
+# Inputs: plugin (the folder name, checked against a pattern in every job and
+# passed on through env, never into a script) and publish (the caller's
+# decision; checked again here against the ref and the event, which are the
+# caller's, so a mistaken caller cannot publish from a branch or a pull
+# request). The caller must grant contents: read, packages: write and
+# id-token: write (a called workflow cannot have more than its caller gives).
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'proxy-*/**'
-      - 'cloudflare/**'
-      - 'sdk/**'
-      - 'internal/**'
-      - 'tools/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/proxy-image.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'proxy-*/**'
-      - 'cloudflare/**'
-      - 'sdk/**'
-      - 'internal/**'
-      - 'tools/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/proxy-image.yml'
-  workflow_dispatch:
+  workflow_call:
     inputs:
+      plugin:
+        description: 'The plugin folder: proxy-<name> or cloudflare'
+        type: string
+        required: true
       publish:
-        description: 'Push, sign and attest (only honoured on main)'
+        description: 'Push, sign and attest (only done on main)'
         type: boolean
-        default: true
+        required: true
 
 permissions:
   contents: read
-
-# A run on main is never cancelled half way through a push.
-concurrency:
-  group: proxy-image-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # BuildKit by digest (moby/buildkit v0.35.1).
   BUILDKIT_IMAGE: moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 
 jobs:
-  discover:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      proxies: ${{ steps.find.outputs.proxies }}
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Find the proxy folders
-        id: find
-        run: |
-          list=""
-          for d in proxy-*/ cloudflare/; do
-            d="${d%/}"
-            [ -f "${d}/Dockerfile" ] || continue
-            printf '%s' "${d}" | grep -Eq '^(proxy-[a-z0-9-]+|cloudflare)$' || { echo "bad folder name ${d}" >&2; exit 1; }
-            list="${list}\"${d}\","
-          done
-          echo "proxies=[${list%,}]" >> "${GITHUB_OUTPUT}"
-          echo "proxies: [${list%,}]"
-
   test:
-    needs: discover
-    if: ${{ needs.discover.outputs.proxies != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        proxy: ${{ fromJSON(needs.discover.outputs.proxies) }}
         # arm64 only when the repository variable BUILD_ARM64 is "true" (it is
         # billed in a private repository); default off.
         arch: ${{ fromJSON(vars.BUILD_ARM64 == 'true' && '["amd64","arm64"]' || '["amd64"]') }}
-    name: test (${{ matrix.proxy }}, ${{ matrix.arch }})
+    name: test (${{ inputs.plugin }}, ${{ matrix.arch }})
     # The arm64 job runs on GitHub's arm64 runner: the real proxy of the real
     # arm64 image, not an emulation.
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -113,9 +79,12 @@ jobs:
     permissions:
       contents: read
     env:
-      PROXY: ${{ matrix.proxy }}
+      PROXY: ${{ inputs.plugin }}
       ARCH: ${{ matrix.arch }}
     steps:
+      - name: Check the plugin name
+        run: printf '%s' "${PROXY}" | grep -Eq '^(proxy-[a-z0-9-]+|cloudflare)$' || { echo "bad plugin name" >&2; exit 1; }
+
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,32 +141,27 @@ jobs:
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "local/${PROXY}:test"
 
       - name: Conformance and hardening tests against the image's own proxy
-        if: ${{ matrix.proxy != 'cloudflare' }}
+        if: ${{ inputs.plugin != 'cloudflare' }}
         run: sh tools/test-image.sh "${PROXY}" "${ARCH}" "local/${PROXY}:test"
 
       # The provider plugin has no proxy to test: its tests run against a fake
       # Cloudflare and a stub cloudflared, on the runner (the real cloudflared
       # of the image is checked by hand on a real zone).
       - name: Provider plugin tests (fake Cloudflare, stub cloudflared)
-        if: ${{ matrix.proxy == 'cloudflare' }}
+        if: ${{ inputs.plugin == 'cloudflare' }}
         run: go test -race -count=1 ./cloudflare/...
 
       - name: Keep the SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sbom-${{ matrix.proxy }}-${{ matrix.arch }}
-          path: ${{ matrix.proxy }}-${{ matrix.arch }}.spdx.json
+          name: sbom-${{ inputs.plugin }}-${{ matrix.arch }}
+          path: ${{ inputs.plugin }}-${{ matrix.arch }}.spdx.json
           if-no-files-found: error
           retention-days: 30
 
   image:
-    needs: [discover, test]
-    if: ${{ needs.discover.outputs.proxies != '[]' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        proxy: ${{ fromJSON(needs.discover.outputs.proxies) }}
-    name: image (${{ matrix.proxy }})
+    needs: test
+    name: image (${{ inputs.plugin }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -205,12 +169,18 @@ jobs:
       packages: write # push to ghcr.io/<owner>/<repo>/<proxy>
       id-token: write # the keyless signature (the run's OIDC identity)
     env:
-      PROXY: ${{ matrix.proxy }}
+      PROXY: ${{ inputs.plugin }}
       # Platforms and architectures of the image: arm64 only with BUILD_ARM64.
       PLATFORMS: ${{ vars.BUILD_ARM64 == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
       ARCHES: ${{ vars.BUILD_ARM64 == 'true' && 'amd64 arm64' || 'amd64' }}
-      PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+      # github.ref and github.event_name are the CALLER's here. The caller's
+      # own condition (push to main: yes; pull request: no; dispatch on main:
+      # its input; a branch: no) is repeated, so it holds even if a caller errs.
+      PUBLISH: ${{ inputs.publish && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     steps:
+      - name: Check the plugin name
+        run: printf '%s' "${PROXY}" | grep -Eq '^(proxy-[a-z0-9-]+|cloudflare)$' || { echo "bad plugin name" >&2; exit 1; }
+
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -291,11 +261,12 @@ jobs:
         if: ${{ env.PUBLISH == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: sbom-${{ matrix.proxy }}-*
+          pattern: sbom-${{ inputs.plugin }}-*
           merge-multiple: true
 
-      # Keyless: the signature's certificate names this workflow file on main,
-      # from GitHub's OIDC issuer; it is logged in the public transparency log.
+      # Keyless: the signature's certificate names this workflow file on main
+      # (the reusable workflow's path, job_workflow_ref, not the caller's), from
+      # GitHub's OIDC issuer; it is logged in the public transparency log.
       - name: Sign, attest the SBOMs and verify
         if: ${{ env.PUBLISH == 'true' }}
         run: |
@@ -336,10 +307,10 @@ jobs:
       - name: Keep the OCI archive and the digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.proxy }}-oci
+          name: ${{ inputs.plugin }}-oci
           path: |
-            ${{ matrix.proxy }}.oci.tar
-            ${{ matrix.proxy }}.digest
-            ${{ matrix.proxy }}.platforms
+            ${{ inputs.plugin }}.oci.tar
+            ${{ inputs.plugin }}.digest
+            ${{ inputs.plugin }}.platforms
           if-no-files-found: error
           retention-days: 30
