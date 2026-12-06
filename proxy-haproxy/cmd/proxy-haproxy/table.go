@@ -109,6 +109,15 @@ type route struct {
 	TimeoutMS  int64
 	Sec        byte // 'd' default, 's' strict, 'o' off
 	Guards     bool // routes[].guards as sent, kept when the route is closed (round 15f-3)
+	// Round 11a: WakeSent is the table's wake flag on a route that was not closed
+	// (the hub's: it releases parked requests of such a route when a backend
+	// comes). Wake is the route a request is HELD for: WakeSent and no backend
+	// (the line of the map wake). WakeSeconds is the wait, 30 when the table
+	// has none.
+	WakeSent    bool
+	Wake        bool
+	WakeSeconds int
+	WakeGroup   string // the table's wake_group: the hub's share per project (R2)
 }
 
 type backend struct {
@@ -334,6 +343,13 @@ func parse(t sdk.ProxyTable) (*model, error) {
 		if rt.MaxBodyBytes < 0 || rt.ResponseTimeoutSeconds < 0 || rt.ResponseTimeoutSeconds > pathrule.LongTimeout {
 			return nil, fmt.Errorf("route %s: a limit is out of range", rt.ID)
 		}
+		wakeSecs, err := wakeSeconds(rt.WakeSeconds)
+		if err != nil {
+			return nil, fmt.Errorf("route %s: %w", rt.ID, err)
+		}
+		if rt.Wake && rt.ToDaemon != "" {
+			return nil, fmt.Errorf("route %s has wake and to_daemon", rt.ID)
+		}
 		sec := byte('d')
 		switch rt.SecurityHeaders {
 		case "", sdk.HeadersDefault:
@@ -416,6 +432,12 @@ func parse(t sdk.ProxyTable) (*model, error) {
 			m.ClosedRules++
 		} else {
 			r.Rules = rl
+		}
+		// Round 11a: a closed route (installed with no backend, answering 503) is
+		// never held and never woken.
+		if err == nil && rt.Wake {
+			r.WakeSent, r.WakeSeconds, r.WakeGroup = true, wakeSecs, rt.WakeGroup
+			r.Wake = len(r.Backends) == 0
 		}
 		m.Routes[rt.ID] = r
 		if rt.Exact && h != "" {

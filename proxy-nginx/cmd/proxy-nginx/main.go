@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -40,7 +41,7 @@ var routeJS = hookedRouteJS(routeSrc)
 // The six of round 15f-2 are all declared: the trials N4a, N4b, N4c, N4e and
 // N4f of the design passed on nginx 1.30.8 (docs/design/stage-15-trial).
 var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard,
-	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge, sdk.FeatureLock, sdk.FeatureConsole}
+	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge, sdk.FeatureLock, sdk.FeatureConsole, sdk.FeatureWake}
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -77,6 +78,8 @@ type proxy struct {
 	ctl         ctlAPI            // nil: n; a test's own control socket
 	rep         *adapter.Reporter // its Meter counts every request line (15d)
 	stop        chan struct{}
+	hub         *adapter.WakeHub           // parks the requests of a sleeping route (round 11a)
+	wakeCli     atomic.Pointer[sdk.Client] // the core's client for the hub, set by Apply (no p.mu: a wake must not wait for an Apply)
 	firstReady  chan struct{}
 	readyOnce   sync.Once
 	trimmed     sync.Once
@@ -146,6 +149,14 @@ func newProxy(dir, bin, module string) (*proxy, error) {
 		default:
 		}
 	}
+	p.hub = adapter.NewWakeHub(dir, hubWaker{p})
+	hubCtx, hubStop := context.WithCancel(context.Background())
+	go func() { <-p.stop; hubStop() }()
+	go func() {
+		if err := p.hub.Serve(hubCtx); err != nil {
+			p.log.Error("wake hub", "error", err.Error())
+		}
+	}()
 	go p.reapLoop()
 	adapter.StartReaper(&p.n.startMu, func() int { return int(p.n.pid.Load()) })
 	go p.rep.Read(pc)
@@ -217,6 +228,7 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cli = sdk.ClientFrom(ctx)
+	p.wakeCli.Store(p.cli)
 	if !p.started {
 		ls, files, err := listenSpecs(ctx)
 		if err != nil {
@@ -279,11 +291,50 @@ func (p *proxy) Apply(ctx context.Context, t sdk.ProxyTable) (sdk.ProxyApplied, 
 	ruleRoutes -= len(nw) // they have a password, so they were counted: they are not loaded
 	p.log.Info("table applied", "generation", t.Generation, "routes", len(t.Routes), "rule_routes", ruleRoutes, "refused", len(refused), "ms", time.Since(began).Milliseconds())
 	p.want, p.ids, p.gen, p.table = w, ids, t.Generation, t
+	if p.hub != nil { // a test builds a proxy with no hub
+		p.hub.Applied(wakeRoutes(t))
+	}
 	// The start (certificates, the first table, TLS in the client) leaves
 	// heap that is not needed again: give it back once, at the first apply.
 	p.trimmed.Do(func() { go debug.FreeOSMemory() })
 	p.routes, p.backends = len(t.Routes), countBackends(t)
 	return sdk.ProxyApplied{Generation: t.Generation, RuleRoutes: ruleRoutes, Refused: refused}, nil
+}
+
+// hubWaker is the core's wake call for the hub, with the client the last Apply
+// brought.
+type hubWaker struct{ p *proxy }
+
+func (h hubWaker) ProxyWake(ctx context.Context, id string) (sdk.ProxyWakeAnswer, error) {
+	c := h.p.wakeCli.Load()
+	if c == nil {
+		return sdk.ProxyWakeAnswer{}, errors.New("no table applied yet")
+	}
+	return c.ProxyWake(ctx, id)
+}
+
+// wakeRoutes is what the hub knows of the table in force: the routes that may
+// be woken, and the addresses of every route that has some. A route that
+// goes to the daemon is not woken.
+func wakeRoutes(t sdk.ProxyTable) map[string]adapter.WakeRoute {
+	m := map[string]adapter.WakeRoute{}
+	for _, rt := range t.Routes {
+		if rt.ToDaemon != "" || !adapter.ValidWakeID(rt.ID) {
+			continue
+		}
+		wr := adapter.WakeRoute{Wake: rt.Wake, Seconds: rt.WakeSeconds, Group: rt.WakeGroup}
+		if wr.Seconds <= 0 {
+			wr.Seconds = sdk.DefaultWakeSeconds
+		}
+		wr.Seconds = min(wr.Seconds, maxWakeSeconds)
+		for _, b := range rt.Backends {
+			wr.Backends = append(wr.Backends, b.Addr)
+		}
+		if wr.Wake || len(wr.Backends) > 0 {
+			m[rt.ID] = wr
+		}
+	}
+	return m
 }
 
 func (p *proxy) ready() {

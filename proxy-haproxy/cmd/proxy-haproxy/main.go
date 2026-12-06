@@ -63,6 +63,7 @@ type proxy struct {
 	h   *haproxy
 	rc  rtClient
 	rep *adapter.Reporter
+	hub *adapter.WakeHub // round 11a: parks the requests of a sleeping route (wake.go)
 	// own gives the reporter's Meter the proxy's own numbers (15d); the Meter
 	// itself is rep.Meter(): the reporter calls Observe and Flush, SetTable is ours.
 	own  *ownCounters
@@ -76,6 +77,7 @@ type proxy struct {
 	routes  int
 	backend int
 	lastErr string
+	wakeIDs []string // the routes of the table in force that may hold requests (round 11a)
 
 	// only under op
 	ls      []listenSpec
@@ -166,6 +168,7 @@ func newProxy(dir, bin string) (*proxy, error) {
 	p.rep.SetReasonFunc(reasonOf)
 	p.h.busy = p.rep.Wake
 	adapter.StartReaper(&p.h.startMu, func() int { return int(p.h.pidCur.Load()) })
+	p.startHub()
 	go p.rep.Read(startFilter{PacketConn: pc, wake: p.rep.Wake})
 	go p.rep.Pump(p.stop)
 	go p.watch()
@@ -376,7 +379,14 @@ func (p *proxy) apply(ctx context.Context, t sdk.ProxyTable, m *model) (sdk.Prox
 		"proxy_requests", own.ProxyRequests, "lines_read", p.rep.Meter().LinesRead(), "lines_lost", own.LinesLost, "leaving", len(p.leave))
 	p.mu.Lock()
 	p.gen, p.routes, p.backend, p.lastErr = t.Generation, len(m.Routes), countBackends(m), ""
+	p.wakeIDs = wakeIDsOf(m)
 	p.mu.Unlock()
+	// Round 11a: only now, with every server of the table added (the runtime
+	// commands, or the new process), the hub may release a held request: it finds
+	// the server in `use_backend`.
+	if p.hub != nil {
+		p.hub.Applied(hubRoutes(m))
+	}
 	return sdk.ProxyApplied{Generation: t.Generation}, nil
 }
 

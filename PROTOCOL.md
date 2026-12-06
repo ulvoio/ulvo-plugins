@@ -700,7 +700,9 @@ reload is allowed only when the listeners or the global limits change.
 | `routes[].response_timeout_seconds` | number | wait for the backend's response |
 | `routes[].allow_plain_http` | bool | the route may be served on port 80 |
 | `routes[].security_headers` | `default`, `strict`, `off` | section 13.8 |
-| `routes[].wake` | bool | reserved; always false |
+| `routes[].wake` | bool | the route sleeps: it has no backend and a request wakes it (feature `wake`, section 13.17); false otherwise, and always false for a proxy that does not declare `wake` |
+| `routes[].wake_seconds` | number, optional | how long a held request waits for the replica; 0 or absent is 30 (feature `wake`) |
+| `routes[].wake_group` | string, optional | opaque value, the same for the routes of one project: the proxy only compares it, to keep one project from filling the places of held requests (feature `wake`) |
 | `strip_headers` | list of strings | request header names (lower case) removed from every visitor request (section 13.6) |
 | `edge` | object, optional | `{"visitor_header": "cf-connecting-ip"}`: present when the listener `edge` exists (0.4, section 13.14); `visitor_header` is the one request header, in lower case, that the visitor's address is read from on that listener |
 | `hosts[].edge_peer` | string, optional | an IPv4 address: the host is an edge host, served on the edge listener to a connection whose peer address is exactly this, and to no other. Never set on a wildcard (0.4, section 13.14) |
@@ -1374,6 +1376,58 @@ client sends `Cf-Access-Jwt-Assertion`; two assertion lines 400; a client's
 route, the notice route and an `acme` route on the edge listener 421; a
 WebSocket upgrade on the marked host passes.
 
+### 13.17 Waking a sleeping service (round 11a, feature `wake`)
+
+A service with `min = 0` that has been idle has no container. Its route stays
+in the table with no backend, `wake` true, `wake_seconds` and `wake_group`. A
+proxy that declares `wake` in `hello` promises:
+
+1. **The rules run first.** The address rules, the password, the rate, the
+   redirect to HTTPS, the body limit and every other refusal of 13.12 and 13.15
+   decide before the hold: a visitor who is refused never wakes the service.
+2. **A request for a route with `wake` and no backend is held**, not answered
+   503. The proxy calls the core ONCE for the route, however many requests wait
+   (`POST /plugin/v0/proxy/wake`, body `{"id": "<route id>"}`; `sdk.Client.
+   ProxyWake`), and every held request waits for that call. The id is the
+   proxy's own (the route the request matched), never a value of the visitor.
+   The core answers `200 {"ready": true}` only when a replica is ready and the
+   proxy has answered an `apply` whose table names it; `503` with the reason
+   `wake_refused` (no room, a quota, stopped), or `504` with `wake_timeout`
+   `wake_seconds` after the call.
+3. **The address comes from the proxy's own table.** The answer of the core
+   carries no address and none is read from it. When the core said ready, each
+   held request is sent to a backend of the table the proxy last applied for
+   that route, as an `IP:port` literal; a route that has none ends the request
+   in 503, reason `wake_refused`.
+4. **Nothing of the request is read during the hold** beyond its head: the
+   body is streamed to the backend afterwards (a 5 MiB POST arrives whole). A
+   held request counts as in flight (the gauge of 13.11 and `max_requests`).
+5. **Failure**: `503`, body `service unavailable` and the header `Retry-After:
+   5`, the same bytes in every proxy; the access reason is `wake_timeout`,
+   `wake_refused` or `busy` (the closed list of 13.10 gains the first two).
+6. **Bounds**: at most 256 held requests per route, 512 in all and 128 per
+   `wake_group`; over a bound the request is answered at once as in 5 with the
+   reason `busy`. A visitor who leaves frees its place and the wake goes on. A
+   proxy that is restarted ends its held requests; the next request is held
+   again.
+7. A header `Ulvo-Backend` or `Ulvo-Reason` from a visitor is a 400 as every
+   `Ulvo-` header is (13.6).
+
+**A table applied during the hold.** The core keeps `wake` on the route while
+its start runs. A proxy must all the same not end the held requests of a route
+because a later table names it without `wake` and without a backend: only the
+core's answer to the one call, or a table that no longer has the route, ends
+them. A new request for such a route joins the call that is open.
+
+A route with `wake` and one or more backends is an ordinary route: `wake` is
+then ignored. A proxy that does not declare `wake` never gets `wake`,
+`wake_seconds` or `wake_group`, and the core never puts a service to sleep
+while it runs.
+
+The Go adapters share `internal/adapter.WakeHub` for 2 to 6: a Unix socket
+`wake.sock` (mode 0600) in the plugin's directory, one path `GET /wake?id=`,
+answered `200` with `Ulvo-Backend: IP:port` or `503` with `Ulvo-Reason`.
+
 ## 14. The proxy conformance suite
 
 `sdktest.RunProxyConformance(t, sdktest.ProxyTarget{...})` runs the real
@@ -1471,6 +1525,23 @@ backends of weights 1 and 3 gets 400 requests, on new connections and on one
 kept connection, and each share is within 4 points of 25 and 75; a new table
 with 3 and 1 turns the split around for the next 400; a request that is in
 flight when the table changes is answered.
+
+**The cases of waking (round 11a, group `wake`; skipped, with the reason
+printed, by a plugin that does not declare `wake`).** The fake core answers
+`POST /proxy/wake` as a test says: after a delay it applies the same table with
+a backend and says ready, or refuses, or times out. A route unknown to the
+tables in force is a 404. The cases: `wake_holds_and_forwards` (the request is
+held until the table with the backend is applied, one core call with the
+route's id, the path and query reach the backend, a second request is not
+held), `wake_many_at_once_one_call` (20 requests at once, one core call, 20
+answers 200 from the backend), `wake_refused_is_503` and `wake_timeout_is_503`
+(503, `Retry-After: 5`, `service unavailable`, the access reason; no backend
+is dialled), `wake_post_body_arrives_whole` (a 5 MiB POST, length and SHA-256
+equal at the backend), `wake_rule_runs_before_the_hold` (a route with a
+password: no password or a wrong one is 401 and the core is never called; the
+right one wakes it; needs `password`) and `wake_visitor_cannot_send_ulvo_backend`
+(`Ulvo-Backend` and `Ulvo-Reason` from a visitor are 400, nothing is dialled
+or woken).
 
 Listed difference of HAProxy: a raw 8-bit byte in the request line is answered
 400 by HAProxy's own parser (the percent-encoded form agrees with nginx and the
@@ -1579,6 +1650,10 @@ line of the list "what the proxy is told".
 - The request-line reasons `rule` and `address` are new.
 - Round 15g, still `0.3`: the feature `weights` joins the closed set; a plugin
   that names it honours `routes[].backends[].weight` as 13.5 says.
+- Round 11a, still `0.4`: the feature `wake` joins the closed set (13.17);
+  `routes[].wake`, `wake_seconds` and `wake_group` are sent to a plugin that
+  names it; the call `POST /plugin/v0/proxy/wake`; the reasons `wake_timeout`
+  and `wake_refused`.
 
 ## 18. The kind `provider` and the point `edge` (protocol 0.4)
 

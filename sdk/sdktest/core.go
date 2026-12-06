@@ -400,6 +400,8 @@ func (c *Core) serve(w http.ResponseWriter, r *http.Request) {
 		c.clientCert(w, body)
 	case c.px != nil && r.Method == http.MethodGet && strings.HasPrefix(path, "/proxy/certificates/"):
 		c.proxyCertificate(w, strings.TrimPrefix(path, "/proxy/certificates/"))
+	case c.px != nil && r.Method == http.MethodPost && path == "/proxy/wake":
+		c.proxyWake(w, body)
 	case c.px != nil && r.Method == http.MethodPost && path == "/proxy/requests":
 		c.proxyRequests(w, body)
 	case strings.HasPrefix(path, "/firewall-sources/"):

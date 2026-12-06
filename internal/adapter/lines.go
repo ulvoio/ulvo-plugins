@@ -294,7 +294,10 @@ func (r *Reporter) flush() bool {
 				if v != 0 {
 					busy, r.anyBusy = true, true
 				}
-				if old, ok := r.last[id]; !ok && v == 0 || ok && old == v {
+				// A non-zero gauge goes at every flush, even unchanged: the plugin
+				// outlives the daemon, and a new daemon must learn of a request
+				// still open (a WebSocket). A zero goes once, when it changes.
+				if old, ok := r.last[id]; !ok && v == 0 || ok && old == v && v == 0 {
 					continue
 				}
 				r.last[id] = v

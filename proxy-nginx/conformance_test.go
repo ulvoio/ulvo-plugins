@@ -133,7 +133,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 		Manifest: sdktest.Manifest{Name: "proxy-nginx", Version: "0.1.0", Protocols: []string{"0.4"},
 			ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"},
 			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console"}},
+				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console", "wake"}},
 		Start: func(t testing.TB, dir string) func() {
 			work, err := os.MkdirTemp("", "pn")
 			if err != nil {

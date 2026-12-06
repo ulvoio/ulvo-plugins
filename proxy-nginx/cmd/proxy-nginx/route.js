@@ -1023,12 +1023,17 @@ function run(r, v) {
     list = [dm];
   }
   var n = list.length;
-  if (n === 0) { return '503'; }
-  var att = Number(ngx.shared.hosts.get(' attempts')) || 3;
-  var start = n > 1 ? pickStart(rt.bw, n, ngx.shared.cnt.incr(f.k, 1, 0)) : 0;
-  var out = [];
-  for (var j = 0; j < n && j < att; j++) { out.push(list[(start + j) % n]); }
-  v.bks = out.join(',');
+  // Round 11a: a route that may be woken and has no backend is held by the wake
+  // hub in the tier location "w<body>_<time>"; every rule above has run.
+  var wake = n === 0 && !!rt.wk;
+  if (n === 0 && !wake) { return '503'; }
+  if (!wake) {
+    var att = Number(ngx.shared.hosts.get(' attempts')) || 3;
+    var start = n > 1 ? pickStart(rt.bw, n, ngx.shared.cnt.incr(f.k, 1, 0)) : 0;
+    var out = [];
+    for (var j = 0; j < n && j < att; j++) { out.push(list[(start + j) % n]); }
+    v.bks = out.join(',');
+  }
   v.dkey = rt.d || '';
   if (console_) {
     v.pdv_via = 'edge';
@@ -1050,7 +1055,7 @@ function run(r, v) {
   if (rt.a || (h.rec.hba && anyBasic(auths))) { v['rq_' + AUTHORIZATION_SLOT] = ''; }
   if (typeof rt.w === 'string') { v.up_uri = bytesOut(upstream(f.p, rt.w, cp, rq)); }
   var ti = timeTier(rt, !!r.headersIn['Upgrade']);
-  v.tier = tierOf(BODY, rt.m, BODY.length) + '_' + ti;
+  v.tier = (wake ? 'w' : '') + tierOf(BODY, rt.m, BODY.length) + '_' + ti;
   return 'proxy';
 }
 

@@ -33,7 +33,7 @@ import (
 // (docs/design/stage-15-trial/trial15f2-hap.md) all passed, so all six are
 // declared.
 var features = []string{sdk.FeatureExact, sdk.FeatureRewrite, sdk.FeatureAnswer, sdk.FeatureResponseHeaders, sdk.FeatureAddress, sdk.FeatureGuard,
-	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge, sdk.FeatureLock, sdk.FeatureConsole}
+	sdk.FeaturePassword, sdk.FeatureRate, sdk.FeatureMaxRequests, sdk.FeatureCookies, sdk.FeatureRequestHeaders, sdk.FeatureLongTimeout, sdk.FeatureWeights, sdk.FeatureEdge, sdk.FeatureLock, sdk.FeatureConsole, sdk.FeatureWake}
 
 // pct percent-encodes every byte but letters and digits.
 func pct(s string) string {

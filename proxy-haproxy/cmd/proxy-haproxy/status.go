@@ -205,7 +205,7 @@ func (p *proxy) sampleTables() {
 // requests in flight, and the tables' use.
 func (p *proxy) gauges() map[string]int {
 	p.sampleTables()
-	return p.rc.inflight()
+	return p.wakeGauges(p.rc.inflight()) // round 11a: plus the requests the hub holds
 }
 
 // markFull remembers that a zone's table was full.

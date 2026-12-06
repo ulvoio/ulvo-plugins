@@ -10,4 +10,4 @@ egress = []
 [proxy]
 software = "nginx"
 software_version = "1.30.8"
-features = ["exact", "rewrite", "answer", "response_headers", "address", "guard", "password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console"]
+features = ["exact", "rewrite", "answer", "response_headers", "address", "guard", "password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console", "wake"]

@@ -9,5 +9,5 @@ egress = []
 
 [proxy]
 software = "haproxy"
-software_version = "3.4.8"
-features = ["exact", "rewrite", "answer", "response_headers", "address", "guard", "password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console"]
+software_version = "3.4.9"
+features = ["exact", "rewrite", "answer", "response_headers", "address", "guard", "password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console", "wake"]

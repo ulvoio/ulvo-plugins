@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -462,5 +463,41 @@ func TestProviderWireNames(t *testing.T) {
 		if got := string(mustJSON(t, c.v)); got != c.want {
 			t.Errorf("%T: %s, want %s", c.v, got, c.want)
 		}
+	}
+}
+
+func TestClientProxyWake(t *testing.T) {
+	var gotPath, gotBody string
+	status := 200
+	body := `{"ready":true}`
+	c := serveUnix(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotPath, gotBody = r.Method+" "+r.URL.Path, string(b)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	ctx := t.Context()
+	a, err := c.ProxyWake(ctx, "r-1")
+	if err != nil || !a.Ready {
+		t.Fatalf("200: %+v, %v", a, err)
+	}
+	if gotPath != "POST "+sdk.PathWake || gotBody != `{"id":"r-1"}` {
+		t.Errorf("request: %s %s", gotPath, gotBody)
+	}
+	for _, st := range []int{503, 504} {
+		status, body = st, `{"ready":false,"reason":"wake_timeout","message":"slow"}`
+		a, err = c.ProxyWake(ctx, "r-1")
+		if err != nil || a.Ready || a.Reason != sdk.ReasonWakeTimeout || a.Message != "slow" {
+			t.Errorf("%d: %+v, %v", st, a, err)
+		}
+	}
+	status, body = 404, `{"code":"not_found","message":"no such route"}`
+	if _, err = c.ProxyWake(ctx, "r-1"); err == nil {
+		t.Error("404: want an error")
+	}
+	status, body = 200, `not json`
+	if _, err = c.ProxyWake(ctx, "r-1"); err == nil {
+		t.Error("bad body: want an error")
 	}
 }

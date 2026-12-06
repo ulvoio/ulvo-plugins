@@ -35,7 +35,7 @@ const luaCacheBytes = 262144
 // luaMaxMemMiB is tune.lua.maxmem. See TestLuaMemoryAtTheCaps for the numbers.
 const luaMaxMemMiB = 4
 
-var ulvoLua = strings.Replace(ulvoLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(ulvoLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + testLuaExtra // lua2.go: round 15f-2
+var ulvoLua = strings.Replace(ulvoLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(ulvoLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + wakeLua + testLuaExtra // lua2.go: round 15f-2; wake.go: round 11a
 
 const ulvoLuaSrc = `local CACHE_BYTES = @CACHE_BYTES@
 

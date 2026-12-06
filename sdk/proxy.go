@@ -35,6 +35,7 @@ const (
 	// Plugin API (the plugin calls the core).
 	PathCertificates = "/plugin/v0/proxy/certificates/" // GET, + certificate ID; Certificate out
 	PathRequests     = "/plugin/v0/proxy/requests"      // POST, NDJSON of Line
+	PathWake         = "/plugin/v0/proxy/wake"          // POST, ProxyWakeRequest in, ProxyWakeAnswer out (200, 503, 504)
 
 	// ListenersSocket is the file in the plugin's directory on which the
 	// core hands the public listeners over (SCM_RIGHTS), after one JSON line
@@ -218,7 +219,18 @@ type ProxyRoute struct {
 	ResponseTimeoutSeconds int            `json:"response_timeout_seconds"`
 	AllowPlainHTTP         bool           `json:"allow_plain_http"`
 	SecurityHeaders        string         `json:"security_headers"`
-	Wake                   bool           `json:"wake"` // reserved for stage 11; always false
+	// Wake is true for a route that may have no running replica (scale to
+	// zero, round 11a): the plugin parks a request that finds no backend and
+	// asks the core to start one (PathWake). Only sent to a proxy that names
+	// FeatureWake.
+	Wake bool `json:"wake"`
+	// WakeSeconds is how long a parked request waits for the replica; 0 means
+	// DefaultWakeSeconds. Only meaningful with Wake.
+	WakeSeconds int `json:"wake_seconds,omitempty"`
+	// WakeGroup is an opaque value the core sets per project; the hub only
+	// compares it, to keep one project from filling the shared places of
+	// parked requests. Only meaningful with Wake.
+	WakeGroup string `json:"wake_group,omitempty"`
 	// Access is AccessAll, AccessErrors or AccessOff; absent means AccessAll.
 	Access string `json:"access,omitempty"`
 
@@ -354,7 +366,28 @@ const (
 	// "server" on the edge listener, for a host marked edge, and sends
 	// HeaderVia and HeaderAccess (PROTOCOL.md 13.16).
 	FeatureConsole = "console"
+	// FeatureWake (round 11a): the proxy parks a request of a route with
+	// Wake and no backend, and calls the core on PathWake (ProxyWake).
+	FeatureWake = "wake"
 )
+
+// DefaultWakeSeconds is the wait of a parked request when
+// ProxyRoute.WakeSeconds is 0.
+const DefaultWakeSeconds = 30
+
+// ProxyWakeRequest is the body of the call on PathWake: the route to wake.
+type ProxyWakeRequest struct {
+	ID string `json:"id"`
+}
+
+// ProxyWakeAnswer is the answer of the core to a wake call. Ready is true
+// when a replica runs; else Reason says why not (ReasonWakeRefused or
+// ReasonWakeTimeout) and Message is for the log, never for the visitor.
+type ProxyWakeAnswer struct {
+	Ready   bool   `json:"ready"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
 
 // Values of ProxyHost.Proxied, and the most entries of ProxyEdge.Sources (and
 // of EdgeResponse.Sources).

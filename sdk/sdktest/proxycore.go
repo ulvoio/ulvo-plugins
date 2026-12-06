@@ -59,6 +59,10 @@ type proxyState struct {
 	handoffs int
 	gen      uint64
 	ops      int
+	// the wake call (round 11a): what the case lets the fake core answer, and
+	// the route ids it was asked for
+	wakeFn    func(id string) sdk.ProxyWakeAnswer
+	wakeCalls []string
 }
 
 func (c *Core) startProxy() {

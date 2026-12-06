@@ -98,6 +98,9 @@ type routeRec struct {
 	PO bool   `json:"po,omitempty"`
 	AP bool   `json:"ap,omitempty"`
 	SH string `json:"sh,omitempty"`
+	// WK (round 11a): no backend and the route may be woken; route.js sends the
+	// request to a wake tier location, which parks it in the wake hub.
+	WK bool `json:"wk,omitempty"`
 	// The fields of a rule (protocol 0.3), present only on a route that has them.
 	W  string  `json:"w,omitempty"`  // rewrite: "/" strips; "" none
 	AN *ansRec `json:"an,omitempty"` // the route's own answer
@@ -440,6 +443,9 @@ func wanted(t sdk.ProxyTable) (state, []string, []sdk.ProxyRefusedRoute, error) 
 		if !adapter.EqualWeights(ws) {
 			rec.BW = ws
 		}
+		// A route that may be woken has no backend while it sleeps. The id goes
+		// into a URL of the hub: only the closed alphabet.
+		rec.WK = rt.Wake && len(rt.Backends) == 0 && rt.ToDaemon == "" && adapter.ValidWakeID(rt.ID)
 		b, err := recordOf(rt, &rec, auths)
 		if err != nil {
 			// nginx cannot hold this route's rule: the route stays in the table,
