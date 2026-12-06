@@ -206,3 +206,41 @@ func (c *Client) doBody(ctx context.Context, method, path, contentType string, r
 	}
 	return nil
 }
+
+// ProxyWake asks the core to start a replica of the route id and answers
+// when it runs or when the core gives up. A 200 answer, and the 503 and 504
+// answers of the wake contract, come back decoded with a nil error: the
+// caller reads Ready and Reason. Any other answer is an error.
+func (c *Client) ProxyWake(ctx context.Context, id string) (ProxyWakeAnswer, error) {
+	raw, err := json.Marshal(ProxyWakeRequest{ID: id})
+	if err != nil {
+		return ProxyWakeAnswer{}, fmt.Errorf("sdk: encode request: %w", err)
+	}
+	// The wait is the caller's (wake_seconds + 2 s may be over the default
+	// bound of a call): the caller's own deadline stands when it has one.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	hdr := [][2]string{{"Accept", "application/json"}, {"Content-Type", "application/json"}}
+	if rid := RequestID(ctx); rid != "" {
+		hdr = append(hdr, [2]string{HeaderRequestID, rid})
+	}
+	resp, err := c.h1.Do(ctx, h1.MethodPost, PathWake, hdr, raw, MaxBodyBytes)
+	if err != nil {
+		if errors.Is(err, h1.ErrTooLarge) {
+			return ProxyWakeAnswer{}, errors.New("sdk: answer larger than 1 MiB")
+		}
+		return ProxyWakeAnswer{}, fmt.Errorf("sdk: POST %s: %w", PathWake, err)
+	}
+	switch resp.Status {
+	case 200, 503, 504:
+		var out ProxyWakeAnswer
+		if err := json.Unmarshal(resp.Body, &out); err != nil {
+			return ProxyWakeAnswer{}, fmt.Errorf("sdk: decode answer: %w", err)
+		}
+		return out, nil
+	}
+	return ProxyWakeAnswer{}, decodeError(resp.Status, resp.Body)
+}

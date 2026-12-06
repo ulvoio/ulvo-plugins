@@ -76,7 +76,7 @@ var (
 	// route's auth id) in the union step, so a password is in force at the
 	// commit that a route names it (the order of a route that loses one is the
 	// reverse of a harmless 503: the record goes first, then the line that names it).
-	perIDMaps = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck", "glen"}
+	perIDMaps = []string{"plainok", "body", "timeout", "sec", "daemon", "rw", "ans", "hdr", "addr", "authk", "auth", "ra", "rate", "busy", "rq", "ck", "glen", "wake"}
 	// Round 14a: the edge listener's route maps (routeedge, exactedge) and the
 	// map of "PEER|HOST" (edge). A host becomes servable on the edge when its
 	// line in edge is added, which is the LAST add; it stops being servable with
@@ -176,7 +176,9 @@ func (m *model) text(l layout, ls []listenSpec, withPlaceholder bool) files {
 	// the rate, sc3 the requests in flight. No set-dumpable: a core dump (which
 	// would hold keys and hashes) stays off; a test holds it.
 	w("    tune.stick-counters 4\n")
-	w("    expose-experimental-directives\n    tune.lua.maxmem %d\n    tune.lua.bool-sample-conversion normal\n    lua-load %s\n", luaMaxMemMiB, l.lua())
+	// httpclient.retries 0 (round 11a): the wake call (wake.go) is never repeated
+	// by HAProxy (the default of 3 turns a 3 s timeout into 12 s, trial T1).
+	w("    expose-experimental-directives\n    tune.lua.maxmem %d\n    tune.lua.bool-sample-conversion normal\n    httpclient.retries 0\n    lua-load %s\n", luaMaxMemMiB, l.lua())
 	w("    tune.bufsize %d\n    tune.maxrewrite 1024\n    tune.http.maxhdr 100\n    tune.ssl.cachesize 4000\n", lim.HeaderBytes+bufsizeExtra)
 	w("    tune.h2.fe.max-concurrent-streams %d\n", lim.HTTP2MaxStreams)
 	w("    ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets\n    ssl-default-bind-ciphers %s\n\n", ciphers)
@@ -495,6 +497,9 @@ func (m *model) frontend(b *strings.Builder, l layout, scheme, bind string, tls,
 	// (also a close line with status -1, an aborted request) has "z":"1".
 	r(`http-request do-log`)
 	r(`http-request set-var(txn.z) int(1)`)
+	// Round 11a: a route that sleeps holds the request here, after every rule and
+	// the busy check (a visitor a rule refuses never wakes anything).
+	wakeRules(r, l)
 	r(`use_backend daemon if { var(txn.dk) -m found }`)
 	r(`use_backend r_%[var(txn.id)]`)
 	// Responses. Our headers fill in only what the application did not send.
@@ -647,6 +652,9 @@ func (m *model) maps() map[string]string {
 		}
 		if rt.Rules.Addr != "" {
 			line("addr", id, rt.Rules.Addr)
+		}
+		if rt.Wake {
+			line("wake", id, fmt.Sprint(rt.WakeSeconds)) // round 11a: held, not served (wake.go)
 		}
 		for _, rec := range []struct{ name, val string }{
 			{"ra", rt.Rules.Auth}, {"rate", rt.Rules.Rate}, {"busy", rt.Rules.Busy}, {"rq", rt.Rules.RQ}, {"ck", rt.Rules.CK},

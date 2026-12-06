@@ -44,7 +44,7 @@ func target(t *testing.T) sdktest.ProxyTarget {
 		Manifest: sdktest.Manifest{Name: "proxy-haproxy", Version: "0.1.0", Protocols: []string{"0.4"},
 			ExtensionPoints: []string{"proxy"}, Capabilities: []string{"proxy"},
 			Features: []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console"}},
+				"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console", "wake"}},
 		Control: func(dir string) sdktest.ProxyTestControl {
 			if os.Getenv("ULVO_PROXY_EXE") != "" && !exeHasHooks(exe) {
 				return nil // the image's adapter is a product build: no fault hooks

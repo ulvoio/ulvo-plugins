@@ -21,6 +21,11 @@ var (
 
 const maxAttempts = 5
 
+// maxWakeSeconds is the most a route waits (the hub clamps to it); the hold's
+// read timeout is this plus 3 s whatever a table says, a backstop behind the
+// hub's own deadline, so that a longer wake never changes the configuration.
+const maxWakeSeconds = 600
+
 // routesZone is the size of nginx's shared dictionary of routes. Measured
 // (TestRoutesZoneAtEveryCap, nginx 1.30.8, njs 1.0.2): a table at every cap of
 // the core (4 MiB of rule bytes in rules of 8 KiB) takes about 6.5 MB of the
@@ -76,6 +81,12 @@ type confParams struct {
 	// pathrule.RequestHeaderNames) that the table's strip_headers names: they
 	// start empty (removed) whatever their default.
 	StripSlot map[int]bool
+	// Wake is true when a route of the table sleeps (ProxyRoute.Wake): only then
+	// the configuration has the hold's locations (round 11a). Each location
+	// costs memory in the master and in every worker, so a proxy without a
+	// sleeping service does not carry them. The first sleeping service changes
+	// the text, which reloads nginx once, as any other change of it does.
+	Wake bool
 }
 
 // confFor validates the parts of a table that enter the configuration text
@@ -116,7 +127,11 @@ func confFor(dir, module string, ls []listenSpec, t sdk.ProxyTable) (confParams,
 			}
 		}
 	}
-	return confParams{Dir: dir, Module: module, Listeners: ls, Limits: l, Strip: strip, StripSlot: slots}, nil
+	wake := false
+	for _, rt := range t.Routes {
+		wake = wake || rt.Wake
+	}
+	return confParams{Dir: dir, Module: module, Listeners: ls, Limits: l, Strip: strip, StripSlot: slots, Wake: wake}, nil
 }
 
 // edgeKey is the entry of the $edge map: 1 for the edge socket. The key is the
@@ -359,6 +374,8 @@ func (c confParams) text() string {
   map $request_method $pd_method { default ""; "~^(?<pdm>.{1,16})" $pdm; }
   map $upstream_connect_time $pd_cc { default ok; "" none; "~(^|[ ,:])-$" fail; }
   map $upstream_header_time $pd_hh { default got; "" none; "~(^|[ ,:])-$" fail; }
+  map "$upstream_status:$upstream_http_ulvo_reason" $wake_why { default wake_refused; "~^504:" wake_timeout; "~^503:wake_timeout$" wake_timeout; "~^503:busy$" busy; }
+  map $upstream_http_ulvo_backend $wake_addr { default ""; "~^(?<wa>(?:[0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{1,5}|[[][0-9a-fA-F:.]+[]]:[0-9]{1,5})$" $wa; }
   map "$why$status:$pd_cc:$pd_hh:$rid" $pd_reason {
     default "";
     "~^[123]" "";
@@ -369,6 +386,8 @@ func (c confParams) text() string {
     "~^password" password;
     "~^rate" rate;
     "~^busy" busy;
+    "~^wake_timeout" wake_timeout;
+    "~^wake_refused" wake_refused;
     "~^400:" bad_request;
     "~^503:none:none:" no_backend;
     "~^502:fail:" connect_refused;
@@ -443,6 +462,12 @@ func (c confParams) locations() string {
 	tw("    location = /.ulvo-act/401 { internal; add_header WWW-Authenticate 'Basic realm=\"$realm\", charset=\"UTF-8\"' always; add_header Cache-Control no-store always; return 401 \"401 Unauthorized\"; }\n")
 	tw("    location = /.ulvo-act/429 { internal; add_header Retry-After $retry always; add_header Cache-Control no-store always; return 429 \"429 Too Many Requests\"; }\n")
 	tw("    location = /.ulvo-act/busy { internal; return 503 \"service busy\"; }\n")
+	// Round 11a: the visitor's answer to a wake that failed (timeout, refusal,
+	// busy): the answer of /.ulvo-act/503 with Retry-After; the reason is in $why.
+	tw("    location = /.ulvo-act/wake { internal; add_header Retry-After 5 always; return 503 \"service unavailable\\n\"; }\n")
+	if c.Wake {
+		tw("%s", c.wakeLocations())
+	}
 	tw("    location = /.ulvo-act/rule {\n      internal;\n%s      js_content d.answer;\n    }\n", ngxDefaultHeaders)
 	// The reserved prefixes belong to us whole: a path under them that is no action is never a route.
 	tw("    location ^~ /.ulvo-act/ { internal; return 404; }\n    location ^~ /.ulvo-tier/ { internal; return 404; }\n")
@@ -450,6 +475,10 @@ func (c confParams) locations() string {
 	// refused request goes to an exact location above and never routes.
 	tw("    location / {%s    }\n", front)
 	common := c.proxyCommon()
+	var wakeTiers []int64 // the body tiers of the hold's locations: none while no route sleeps
+	if c.Wake {
+		wakeTiers = bodyTiers
+	}
 	for ti, ts := range timeTiers {
 		for k := 1; k < att; k++ {
 			tw("    location @n%d_%d {\n      proxy_read_timeout %ds;\n      js_header_filter d.hdr;\n", ti, k, ts)
@@ -471,6 +500,41 @@ func (c confParams) locations() string {
 			}
 			tw("      proxy_pass http://$b0$up_uri;\n    }\n")
 		}
+		// Round 11a: the same tiers for a route that sleeps. The request is held by
+		// the wake hub (auth_request) after $inc has counted it, then streamed to
+		// the one backend the hub names; no retry chain. The wake's failure is a
+		// 401 of the subrequest, and nginx's own 500 (an empty $wb) is a 503 too.
+		for bi, bs := range wakeTiers {
+			tw("    location = /.ulvo-tier/w%d_%d {\n      internal;\n      if ($act != proxy) { return 404 \"unknown host\\n\"; }\n      client_max_body_size %d;\n      proxy_read_timeout %ds;\n      js_header_filter d.hdr;\n      set $x $inc;\n      if ($act = busy) { rewrite ^ /.ulvo-act/busy last; }\n", bi, ti, bs, ts)
+			tw("      auth_request /.ulvo-wake;\n      auth_request_set $wb $wake_addr;\n%s", common)
+			tw("      error_page 401 500 =503 /.ulvo-act/wake;\n")
+			tw("%s%s", strings.ReplaceAll(strings.ReplaceAll(errorPages, "    error_page 500 /.ulvo-act/500;\n", ""), "    error_page", "      error_page"), strings.ReplaceAll(errorPagesDial, "    error_page", "      error_page"))
+			tw("      proxy_pass http://$wb$up_uri;\n    }\n")
+		}
 	}
 	return tb.String()
+}
+
+// wakeLocations are the two internal locations of the hold (round 11a): the
+// subrequest to the hub and the named location that turns its failure into a
+// 401 for auth_request. Neither has the server-level decision, so a subrequest
+// does not run the routing again. The hub answers on a Unix socket in the
+// plugin's directory; the request has no body and none of the visitor's
+// headers, and the id is the proxy's own ($rid, the closed alphabet).
+func (c confParams) wakeLocations() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `    location = /.ulvo-wake {
+      internal;
+      proxy_pass http://unix:%s/wake.sock:/wake?id=$rid;
+      proxy_pass_request_body off;
+      proxy_pass_request_headers off;
+      proxy_set_header Host wake;
+      proxy_set_header Content-Length "";
+      proxy_read_timeout %ds;
+      proxy_intercept_errors on;
+      error_page 502 503 504 @wakefail;
+    }
+    location @wakefail { internal; set $why $wake_why; return 401 ""; }
+`, c.Dir, maxWakeSeconds+3)
+	return b.String()
 }

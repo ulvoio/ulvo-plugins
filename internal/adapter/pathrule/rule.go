@@ -124,7 +124,7 @@ var ClosedResponseHeaders = []string{
 // hello.
 var Features = []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
 	"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights",
-	"edge", "lock", "console"} // edge, lock and console (protocol 0.4) are no rule features: they are optional, and listed so a hello that names them is in the closed set
+	"edge", "lock", "console", "wake"} // edge, lock, console and wake (protocol 0.4) are no rule features: they are optional, and listed so a hello that names them is in the closed set
 
 // Prefixes that no rule or domain entry may use.
 const (

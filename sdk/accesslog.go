@@ -36,6 +36,8 @@ const (
 	ReasonRate            = "rate"             // 429: the client is over the route's rate (0.3, round 15f-2)
 	ReasonBusy            = "busy"             // 503: the route's requests in flight are at their limit (0.3, round 15f-2)
 	ReasonOriginLock      = "origin_lock"      // 403: a peer outside edge.sources asked for a host marked proxied "lock" (feature "lock", PROTOCOL.md 13.15)
+	ReasonWakeTimeout     = "wake_timeout"     // 503/504: the replica did not come up in time (feature "wake", round 11a)
+	ReasonWakeRefused     = "wake_refused"     // 503: the core refused to start the replica (feature "wake", round 11a)
 )
 
 // Reasons lists the closed set of reasons.
@@ -43,7 +45,7 @@ var Reasons = [...]string{
 	ReasonNoBackend, ReasonConnectRefused, ReasonConnectTimeout, ReasonResponseTimeout,
 	ReasonBackendClosed, ReasonBodyTooLarge, ReasonBadRequest, ReasonClientClosed, ReasonRefused,
 	ReasonRule, ReasonAddress, ReasonPassword, ReasonPasswordWrong, ReasonRate, ReasonBusy,
-	ReasonOriginLock,
+	ReasonOriginLock, ReasonWakeTimeout, ReasonWakeRefused,
 }
 
 // Bounds, in bytes, of the text of a request line. The proxy cuts to them

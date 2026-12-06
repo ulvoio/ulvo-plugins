@@ -719,11 +719,12 @@ func (p *refProxy) flusher() {
 	}
 }
 
-// refFeatures is every rule feature but "edge", "lock" and "console": the
-// reference proxy has no edge listener, no origin lock and no console route, so
-// it must not declare these features: their groups would run.
+// refFeatures is every rule feature but "edge", "lock", "console" and "wake":
+// the reference proxy has no edge listener, no origin lock, no console route
+// and holds no request for a sleeping service, so it must not declare these
+// features: their groups would run.
 var refFeatures = slices.DeleteFunc(slices.Clone(pathrule.Features), func(s string) bool {
-	return s == sdk.FeatureEdge || s == sdk.FeatureLock || s == sdk.FeatureConsole
+	return s == sdk.FeatureEdge || s == sdk.FeatureLock || s == sdk.FeatureConsole || s == sdk.FeatureWake
 })
 
 // refTarget is the reference proxy as a ProxyTarget.

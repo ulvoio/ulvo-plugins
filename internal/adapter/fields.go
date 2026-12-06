@@ -204,6 +204,10 @@ func closedReason(v []byte) string {
 		return sdk.ReasonBusy
 	case sdk.ReasonOriginLock:
 		return sdk.ReasonOriginLock
+	case sdk.ReasonWakeTimeout:
+		return sdk.ReasonWakeTimeout
+	case sdk.ReasonWakeRefused:
+		return sdk.ReasonWakeRefused
 	}
 	return ""
 }

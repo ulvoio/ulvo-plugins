@@ -193,7 +193,7 @@ func TestBuildRulesHoldsValuesAgain(t *testing.T) {
 
 func TestFeaturesAreTheManifests(t *testing.T) {
 	want := []string{"exact", "rewrite", "answer", "response_headers", "address", "guard",
-		"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console"}
+		"password", "rate", "max_requests", "cookies", "request_headers", "long_timeout", "weights", "edge", "lock", "console", "wake"}
 	if !slices.Equal(features, want) {
 		t.Errorf("features %v", features)
 	}

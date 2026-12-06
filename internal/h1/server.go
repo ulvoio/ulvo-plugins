@@ -21,6 +21,7 @@ var ErrServerClosed = errors.New("h1: server closed")
 type Request struct {
 	Method string
 	Path   string // the target without a query
+	Query  string // the raw query, without the "?"
 	Header Header
 	// Body is the body; BodyErr is set when it could not be read (too
 	// large, too slow, cut short): then Body is nil.
@@ -196,8 +197,8 @@ func (s *Server) readRequest(br *bufio.Reader) (*Request, error) {
 	if err != nil && !errors.Is(err, ErrTooLarge) {
 		return nil, err
 	}
-	path, _, _ := strings.Cut(target, "?")
-	r := &Request{Method: method, Path: path, Header: h, n: n, BodyErr: err}
+	path, query, _ := strings.Cut(target, "?")
+	r := &Request{Method: method, Path: path, Query: query, Header: h, n: n, BodyErr: err}
 	return r, nil
 }
 
