@@ -654,7 +654,7 @@ func (m *model) maps() map[string]string {
 			line("addr", id, rt.Rules.Addr)
 		}
 		if rt.Wake {
-			line("wake", id, fmt.Sprint(rt.WakeSeconds)) // round 11a: held, not served (wake.go)
+			line("wake", id, wakeRecord(rt.WakeSeconds, rt.WakeGroup)) // round 11a: held, not served (wake.go)
 		}
 		for _, rec := range []struct{ name, val string }{
 			{"ra", rt.Rules.Auth}, {"rate", rt.Rules.Rate}, {"busy", rt.Rules.Busy}, {"rq", rt.Rules.RQ}, {"ck", rt.Rules.CK},
