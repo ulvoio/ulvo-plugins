@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestWakeMapFollowsTheBackends(t *testing.T) {
 		wakeRoute("nobackend", "/e/", false, 0),               // no wake, no backend: 503 as before
 	))
 	got := m.maps()["wake"]
-	if got != "sleeps 30\nsleeps2 12\n" {
+	if got != "sleeps 30;\nsleeps2 12;\n" {
 		t.Errorf("wake.map = %q", got)
 	}
 	// the hub gets the table's flag as sent, with the backends it can release to
@@ -61,6 +62,24 @@ func TestWakeMapFollowsTheBackends(t *testing.T) {
 	}
 	if !slices.Contains(perIDMaps, "wake") {
 		t.Errorf("wake is not a per-id map: it would not be pushed")
+	}
+}
+
+// The group travels in the map value in hex, next to the seconds, and the
+// parked count of `ulvo wake` is read as id=n lines.
+func TestWakeRecordAndHeldCount(t *testing.T) {
+	r := wakeRoute("g1", "/a/", true, 12)
+	r.WakeGroup = "proj one;x"
+	m := mustParse(t, wakeTable(r))
+	if got := m.maps()["wake"]; got != "g1 12;"+fmt.Sprintf("%x", "proj one;x")+"\n" {
+		t.Errorf("wake.map = %q", got)
+	}
+	if wakeRecord(30, "") != "30;" {
+		t.Errorf("no group: %q", wakeRecord(30, ""))
+	}
+	got := parseWakeHeld("a=3\nb-1=12\nbad\nc=x\nd=0\n=4\n")
+	if len(got) != 2 || got["a"] != 3 || got["b-1"] != 12 {
+		t.Errorf("held %v", got)
 	}
 }
 
@@ -108,10 +127,47 @@ func TestWakeRulesAreAfterTheBusyCheckAndBeforeTheBackend(t *testing.T) {
 			t.Errorf("order in %.12s: gate %d, busy %d, wake %d, use_backend %d", fe, gate, busy, hold, use)
 		}
 	}
-	if !strings.Contains(ulvoLua, `register_action("ulvo_wake"`) || !strings.Contains(ulvoLua, "timeout = (secs + 3) * 1000") {
+	if !strings.Contains(ulvoLua, `register_action("ulvo_wake"`) || !strings.Contains(ulvoLua, "fin = deadline") {
 		t.Errorf("the script lacks the action or its call timeout")
 	}
 	if strings.Contains(strings.ToLower(ulvoLua), "ulvo-backend") {
 		t.Errorf("the script reads the hub's backend header")
+	}
+}
+
+// An unknown gauge stays unknown; a count that cannot be read whole (an error,
+// a reply that filled the cap) makes the gauge unknown, never a partial one.
+func TestWakeGaugesUnknownStaysUnknown(t *testing.T) {
+	long := strings.Repeat("a=1\n", wakeReplyCap/4+1) // longer than the cap: cut by the reader
+	cases := []struct {
+		name    string
+		in      map[string]int
+		replies []string
+		rc      bool // a runtime socket at all
+		want    map[string]int
+	}{
+		{"show stat failed", nil, []string{"w=3\n"}, true, nil},
+		{"known and read", map[string]int{"a": 1}, []string{"w=3\n"}, true, map[string]int{"a": 1, "w": 3}},
+		{"command errors", map[string]int{"a": 1}, nil, false, nil},
+		{"reply cut at the cap", map[string]int{"a": 1}, []string{long}, true, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			replies := c.replies
+			rc := fakeInfo(t, &replies)
+			if !c.rc {
+				rc = rtClient{sock: t.TempDir() + "/gone"}
+			}
+			p := &proxy{rc: rc, wakeIDs: []string{"w"}}
+			got := p.wakeGauges(c.in)
+			if (got == nil) != (c.want == nil) || len(got) != len(c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+			for k, v := range c.want {
+				if got[k] != v {
+					t.Errorf("%s = %d, want %d", k, got[k], v)
+				}
+			}
+		})
 	}
 }

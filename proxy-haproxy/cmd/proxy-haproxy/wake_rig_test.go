@@ -71,6 +71,10 @@ func startFakeHub(t *testing.T, dir string, answer func(string, *http.Request) (
 	return h
 }
 
+// rigClientTimeout is the rig's `timeout client`; a test may set it before
+// startWakeRig (the tests of this package do not run in parallel).
+var rigClientTimeout = "10s"
+
 type wakeRig struct {
 	t       *testing.T
 	port    int
@@ -78,6 +82,44 @@ type wakeRig struct {
 	backend *httptest.Server
 	served  atomic.Int32
 	dir     string // the rig's layout: the hub's socket goes here
+	pid     int
+}
+
+// rigGroup: an id that begins "g1-" or "g2-" is of that group.
+func rigGroup(id string) string {
+	if len(id) > 3 && id[0] == 'g' && id[2] == '-' {
+		return id[:2]
+	}
+	return ""
+}
+
+// cli runs a command on the runtime socket and returns the reply.
+func (g *wakeRig) cli(cmd string) string {
+	g.t.Helper()
+	c, err := net.Dial("unix", filepath.Join(g.dir, "rt.sock"))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(c, "%s\n", cmd)
+	b, _ := io.ReadAll(c)
+	return string(b)
+}
+
+// held is the script's count for a route (`ulvo wake`).
+func (g *wakeRig) held(id string) int { return parseWakeHeld(g.cli("ulvo wake"))[id] }
+
+// pss is the process's proportional set size in KiB (Linux smaps_rollup).
+func (g *wakeRig) pss() int {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/smaps_rollup", g.pid))
+	for _, l := range strings.Split(string(b), "\n") {
+		var kb int
+		if n, _ := fmt.Sscanf(l, "Pss: %d kB", &kb); n == 1 {
+			return kb
+		}
+	}
+	return 0
 }
 
 // startWakeRig starts HAProxy with the product's script and the product's wake
@@ -97,24 +139,28 @@ func startWakeRig(t *testing.T, maxmem int, wake map[string]int, withGate bool) 
 	}
 	var wm strings.Builder
 	for id, s := range wake {
-		fmt.Fprintf(&wm, "%s %d\n", id, s)
+		fmt.Fprintf(&wm, "%s %s\n", id, wakeRecord(s, rigGroup(id)))
 	}
 	if err := os.WriteFile(l.mapPath("wake"), []byte(wm.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(l.lua(), []byte(ulvoLua), 0o600); err != nil {
+	if err := os.WriteFile(l.lua(), []byte(ulvoLua+rigLuaExtra), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	g := &wakeRig{t: t, stderr: &lockedLog{}, dir: dir}
 	g.backend = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.served.Add(1)
+		if r.Header.Get("X-Slow") != "" { // the trial's yardstick: a request held by the server
+			time.Sleep(4 * time.Second)
+		}
 		io.WriteString(w, "app")
 	}))
 	t.Cleanup(g.backend.Close)
 	g.port = freePort(t)
 	var b strings.Builder
-	fmt.Fprintf(&b, "global\n    nbthread 1\n    maxconn 2000\n    tune.lua.maxmem %d\n    tune.lua.bool-sample-conversion normal\n    httpclient.retries 0\n    lua-load %s\n    tune.bufsize 16384\n    tune.maxrewrite 1024\n", maxmem, l.lua())
-	fmt.Fprintf(&b, "defaults\n    mode http\n    timeout client 10s\n    timeout server 10s\n    timeout connect 5s\n    timeout http-request 10s\n")
+	fmt.Fprintf(&b, "global\n    stats socket %s/rt.sock mode 600 level admin\n", dir)
+	fmt.Fprintf(&b, "    nbthread 1\n    maxconn 2000\n    tune.lua.maxmem %d\n    tune.lua.bool-sample-conversion normal\n    httpclient.retries 0\n    lua-load %s\n    tune.bufsize 16384\n    tune.maxrewrite 1024\n", maxmem, l.lua())
+	fmt.Fprintf(&b, "defaults\n    mode http\n    timeout client %s\n    timeout server 10s\n    timeout connect 5s\n    timeout http-request 10s\n", rigClientTimeout)
 	fmt.Fprintf(&b, "frontend f\n    bind 127.0.0.1:%d\n", g.port)
 	r := func(s string) { b.WriteString("    " + s + "\n") }
 	r(`http-request set-var(txn.id) req.fhdr(x-id)`)
@@ -140,6 +186,7 @@ func startWakeRig(t *testing.T, maxmem int, wake map[string]int, withGate bool) 
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	g.pid = cmd.Process.Pid
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", g.port)); err == nil {
@@ -337,7 +384,7 @@ func TestWakeHoldAtTheCap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("holds 512 requests")
 	}
-	g := startWakeRig(t, luaMaxMemMiB, map[string]int{"w1": 30}, true)
+	g := startWakeRig(t, luaMaxMemMiB, map[string]int{"w1": 30, "w2": 30}, true)
 	release := make(chan struct{})
 	hub := startFakeHub(t, g.dir, func(id string, r *http.Request) (int, map[string]string) {
 		select {
@@ -346,24 +393,29 @@ func TestWakeHoldAtTheCap(t *testing.T) {
 		}
 		return 200, nil
 	})
-	const n = adapter.MaxParked
+	const n = adapter.MaxParked // two routes of 256: the route's own bound
 	var wg sync.WaitGroup
 	var ok atomic.Int32
+	before := g.pss()
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if a := g.get("w1"); a.status == 200 && a.body == "app" {
+			if a := g.get([]string{"w1", "w2"}[i%2]); a.status == 200 && a.body == "app" {
 				ok.Add(1)
 			}
 		}()
 	}
-	for i := 0; hub.parked.Load() < n && i < 200; i++ {
+	for i := 0; g.held("w1")+g.held("w2") < n && i < 200; i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if hub.parked.Load() != n {
-		t.Fatalf("held %d of %d", hub.parked.Load(), n)
+	if g.held("w1") != n/2 || g.held("w2") != n/2 {
+		t.Fatalf("held %d and %d of %d", g.held("w1"), g.held("w2"), n)
 	}
+	if hub.started.Load() != 2 {
+		t.Errorf("hub calls with %d held: %d, want one a route", n, hub.started.Load())
+	}
+	t.Logf("PSS before %d KiB, with %d held %d KiB", before, n, g.pss())
 	allow := "1;7F000000/8;" // 127.0.0.1 allowed
 	deny := "1;0A000000/8;"  // only 10/8: this peer is refused
 	if a := g.get("g", "X-Ac: "+allow+"\r\n"); a.status != 200 {
