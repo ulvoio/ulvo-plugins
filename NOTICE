@@ -1,7 +1,9 @@
 Ulvo
 Copyright 2026 ulvo.io
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is licensed under the Apache License, Version 2.0 (see LICENSE),
+except the Lua script of the HAProxy adapter, which is under the MIT licence
+(proxy-haproxy/licenses/ulvo-lua-MIT.txt; see proxy-haproxy below).
 
 The proxy plugin images carry third-party software. Each is the unchanged
 binary of the project's official Docker image, copied by digest into a FROM
@@ -18,10 +20,15 @@ proxy-haproxy/UPSTREAM):
   the project is at https://www.haproxy.org/ and
   https://github.com/haproxy/haproxy. The Ulvo adapter that starts it is a
   separate program under the Apache License 2.0 and links no HAProxy code.
-  The adapter writes one small fixed Lua file of ours (ulvo.lua; its source
-  is in proxy-haproxy/cmd/proxy-haproxy, Apache License 2.0 like the rest of
-  this repository) and HAProxy loads it through HAProxy's Lua API (the
-  global keyword lua-load). HAProxy's binary is shipped unchanged.
+  The adapter writes one small fixed Lua file of ours (ulvo.lua) and HAProxy
+  loads it through HAProxy's Lua API (the global keyword lua-load). Because
+  that script calls HAProxy's API, it is under the MIT licence, which is
+  compatible with every version of the GPL, and not under Apache 2.0 like
+  the rest of this repository. Its source is the Lua text in the string
+  constants of proxy-haproxy/cmd/proxy-haproxy (lua.go, lua2.go, wake.go);
+  the written file opens with its SPDX line, and the image carries the
+  licence text in /usr/share/licenses/ulvo-lua-MIT.txt. HAProxy's binary is
+  shipped unchanged.
 - OpenSSL, Apache License 2.0 (OpenSSL 3.x), https://www.openssl.org/source/
   (the version Alpine ships in that image: https://git.alpinelinux.org/aports).
 - PCRE2, BSD 3-Clause with the PCRE2 exemption, https://github.com/PCRE2Project/pcre2

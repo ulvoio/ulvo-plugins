@@ -30,12 +30,23 @@ import (
 // the transaction itself, so its failure is "the rule after it was reached".
 // Anything unexpected is an error() here: a record that does not parse, a peer
 // that is not an address, a missing variable.
+//
+// Licence: the Lua text of the script (ulvoLuaSrc here, ulvoLuaSrc2 in
+// lua2.go, wakeLuaSrc in wake.go and the test hooks' Lua) is under the MIT
+// licence, not Apache 2.0 like the Go code around it. HAProxy is GPL, and a
+// script that calls its Lua API may be read as linked to it; MIT is compatible
+// with every version of the GPL (owner, 2026-12-07). The script carries the
+// SPDX line of luaLicense, and the image carries the text in
+// /usr/share/licenses/ulvo-lua-MIT.txt.
 const luaCacheBytes = 262144
+
+// luaLicense opens the written script.
+const luaLicense = "-- SPDX-License-Identifier: MIT\n-- Copyright 2026 ulvo.io. Licence text: /usr/share/licenses/ulvo-lua-MIT.txt\n"
 
 // luaMaxMemMiB is tune.lua.maxmem. See TestLuaMemoryAtTheCaps for the numbers.
 const luaMaxMemMiB = 4
 
-var ulvoLua = strings.Replace(ulvoLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(ulvoLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + wakeLua + testLuaExtra // lua2.go: round 15f-2; wake.go: round 11a
+var ulvoLua = luaLicense + strings.Replace(ulvoLuaSrc, "@CACHE_BYTES@", strconv.Itoa(luaCacheBytes), 1) + strings.Replace(ulvoLuaSrc2, "@TESTHOOK@", testLuaHook, 1) + wakeLua + testLuaExtra // lua2.go: round 15f-2; wake.go: round 11a
 
 const ulvoLuaSrc = `local CACHE_BYTES = @CACHE_BYTES@
 
