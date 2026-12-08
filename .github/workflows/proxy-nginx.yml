@@ -2,7 +2,8 @@ name: proxy-nginx
 
 # The pipeline of the proxy-nginx plugin (image, conformance and hardening
 # tests). It runs only when this plugin or the code it shares changes (its own
-# folder, sdk/, internal/, tools/, go.mod, go.sum) or when this file or the
+# folder, sdk/, internal/, the three files of tools/ that the image steps use,
+# go.mod, go.sum) or when this file or the
 # reusable part, proxy-image.yml, changes; a change to another plugin does not
 # start it. The steps are in proxy-image.yml (reusable, one plugin per call).
 #
@@ -18,7 +19,9 @@ on:
       - 'proxy-nginx/**'
       - 'sdk/**'
       - 'internal/**'
-      - 'tools/**'
+      - 'tools/test-image.sh'
+      - 'tools/install-trivy.sh'
+      - 'tools/trivyignore'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/proxy-nginx.yml'
@@ -29,7 +32,9 @@ on:
       - 'proxy-nginx/**'
       - 'sdk/**'
       - 'internal/**'
-      - 'tools/**'
+      - 'tools/test-image.sh'
+      - 'tools/install-trivy.sh'
+      - 'tools/trivyignore'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/proxy-nginx.yml'
