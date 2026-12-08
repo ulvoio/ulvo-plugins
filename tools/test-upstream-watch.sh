@@ -186,6 +186,27 @@ hexpect haproxy-wait action=wait
 hscenario haproxy-line
 cp "${tmp}/haproxy-line/fx/haproxy-download-newline.html" "${tmp}/haproxy-line/fx/haproxy-download.html"
 hexpect haproxy-line line=3.6 line_action=issue action=update version=3.4.10
+# The 3.6/ folder exists but holds no 3.6.N release yet (in development): no line.
+hscenario haproxy-devline
+cp "${tmp}/haproxy-devline/fx/haproxy-download-newline.html" "${tmp}/haproxy-devline/fx/haproxy-download.html"
+cp "${tmp}/haproxy-devline/fx/haproxy-src-3.6-dev.html" "${tmp}/haproxy-devline/fx/haproxy-src-3.6.html"
+hexpect haproxy-devline action=update version=3.4.10
+if WATCH_FIXTURES="${tmp}/haproxy-devline/fx" sh "${script}" check "${tmp}/haproxy-devline/proxy-haproxy" | grep -q '^line='; then
+  echo "FAIL haproxy-devline: a line was reported for 3.6 without a release"
+  fail=1
+else
+  echo "ok   haproxy: a line in development is not reported"
+fi
+# The same with no src page at all for 3.6 (404).
+hscenario haproxy-nosrc
+cp "${tmp}/haproxy-nosrc/fx/haproxy-download-newline.html" "${tmp}/haproxy-nosrc/fx/haproxy-download.html"
+rm "${tmp}/haproxy-nosrc/fx/haproxy-src-3.6.html"
+if WATCH_FIXTURES="${tmp}/haproxy-nosrc/fx" sh "${script}" check "${tmp}/haproxy-nosrc/proxy-haproxy" 2>/dev/null | grep -q '^line='; then
+  echo "FAIL haproxy-nosrc: a line was reported for 3.6 without a src page"
+  fail=1
+else
+  echo "ok   haproxy: a line without a src page is not reported"
+fi
 hscenario haproxy-noline
 hexpect haproxy-noline action=update
 if WATCH_FIXTURES="${tmp}/haproxy-noline/fx" sh "${script}" check "${tmp}/haproxy-noline/proxy-haproxy" | grep -q '^line='; then

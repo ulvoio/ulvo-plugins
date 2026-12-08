@@ -120,10 +120,17 @@ newest_haproxy_in() {
     grep -Eo "haproxy-$1\.[0-9]+\.tar\.gz" | sed -e 's/^haproxy-//' -e 's/\.tar\.gz$//' |
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
 }
+# A line's folder appears while it is still in development (3.6/ with no
+# 3.6.N tarball): newest first, the first even line with a release wins.
 newest_haproxy_line() {
-  fetch haproxy-download.html https://www.haproxy.org/download/ |
+  for l in $(fetch haproxy-download.html https://www.haproxy.org/download/ |
     grep -Eo 'href="[0-9]+\.[0-9]+/"' | grep -Eo '[0-9]+\.[0-9]+' |
-    awk -F. '$2 % 2 == 0' | sort -t. -k1,1n -k2,2n | tail -n 1
+    awk -F. '$2 % 2 == 0' | sort -t. -k1,1nr -k2,2nr); do
+    if valid_version "$(newest_haproxy_in "${l}" 2>/dev/null || true)"; then
+      echo "${l}"
+      return
+    fi
+  done
 }
 
 check() {
