@@ -146,7 +146,10 @@ jobs:
           git switch -c "${branch}"
           git add "${PROXY}/UPSTREAM" "${PROXY}/Dockerfile"
           git commit -m "${PROXY}: follow upstream ${VERSION} (${DIGEST})"
-          git push origin "${branch}"
+          # The branch belongs to this workflow alone. A run that pushed it but
+          # failed before the pull request leaves it behind; the next run
+          # replaces it instead of failing on a rejected push.
+          git push --force origin "${branch}"
           body="Upstream moved: ${OLD_VERSION} to ${VERSION}, official image digest ${DIGEST}. Changes UPSTREAM and the FROM line of the Dockerfile only. The check below (the ${PROXY} pipeline, started with publish=false) builds the image, scans it and runs the conformance and hardening tests against the real proxy. Merge only when it is green; the merge to main publishes the image (${PROXY}.yml), and the digest then goes into an Ulvo release."
           gh pr create --base main --head "${branch}" \
             --title "${PROXY}: follow upstream ${VERSION}" --body "${body}"
