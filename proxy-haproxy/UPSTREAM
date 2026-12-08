@@ -3,5 +3,5 @@
 # digest together; the digest is that of the image index of that tag.
 # binary= is the proxy program inside the plugin image (tools/test-image.sh).
 version=3.4.9
-digest=sha256:ffa84b4c5b27c1d120340a90d2c1f4aa67c0fe4751903863d7253ef6249d4947
+digest=sha256:20cfe19cceb8d042d967bdfa7f77f51909beb319da5056d8594572620f0a2ceb
 binary=/usr/local/sbin/haproxy
