@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/proxy-haproxy ./pr
 # The project's own image. Only the haproxy binary and the libraries it loads
 # leave this stage, with the list of the packages they belong to and their
 # licences (the texts that are not in licenses/ are named there).
-FROM haproxy:3.4.9-alpine@sha256:20cfe19cceb8d042d967bdfa7f77f51909beb319da5056d8594572620f0a2ceb AS upstream
+FROM haproxy:3.4.9-alpine@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642 AS upstream
 # The official image runs as user haproxy, which cannot write /out. Only
 # this stage is root: the image itself is scratch with user 101.
 USER root
