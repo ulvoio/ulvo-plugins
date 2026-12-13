@@ -1,6 +1,6 @@
 # The official nginx image this plugin is built from (stable line). The daily
 # watch moves version and digest together; the digest is that of the image index.
 # binary= is the proxy program inside the plugin image (tools/test-image.sh).
-version=1.30.8
-digest=sha256:755983e0e0e568e4c86297cc91485d7a6f9fb73e42d8a19cdba3eac9e8b8cfc9
+version=1.30.9
+digest=sha256:b179244a74b5b647730df8d34d15de47fc5bcdc670b698b7a4f5599b0fcff5dc
 binary=/usr/sbin/nginx
