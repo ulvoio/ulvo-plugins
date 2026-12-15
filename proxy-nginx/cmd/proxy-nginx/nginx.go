@@ -69,6 +69,13 @@ func (n *nginx) readVersion() {
 	}
 }
 
+// mallocTunables turns off glibc's per-thread cache of small freed chunks. An
+// open request costs the worker about 70 KiB (its pools and njs's copy of the
+// script); after a burst of 512 a few cached chunks at the end of the heap kept
+// all 34 MiB from going back to the system, for good. Without the cache 2 MiB
+// stay. A worker has one thread, so the cache saves it no lock.
+const mallocTunables = "GLIBC_TUNABLES=glibc.malloc.tcache_count=0"
+
 // start runs nginx with the sockets as descriptors 3, 4, ... and returns
 // when the process exists. It must be called from a goroutine that has
 // locked its thread (the parent-death signal).
@@ -78,7 +85,7 @@ func (n *nginx) start() error {
 	for i := range n.files {
 		fds += strconv.Itoa(3+i) + ";"
 	}
-	cmd.Env = []string{"NGINX=" + fds}
+	cmd.Env = []string{"NGINX=" + fds, mallocTunables}
 	cmd.ExtraFiles = n.files
 	// A pipe of our own (not a copying goroutine of exec): a worker that outlives
 	// the master must not hold Wait.
