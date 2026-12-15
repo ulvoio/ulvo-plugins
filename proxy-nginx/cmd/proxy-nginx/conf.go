@@ -405,6 +405,11 @@ func (c confParams) text() string {
   access_log syslog:server=unix:%s/log.sock,nohostname,tag=p ulvo;
 `, c.Dir)
 	w("  server {\n    listen unix:%s/ctl.sock;\n    access_log off;\n    client_max_body_size 1m;\n    client_body_buffer_size 1m;\n", c.Dir)
+	// A worker allocates PCRE's match buffer at its first regular expression and
+	// keeps it for life. Allocated during a burst it lies at the top of the heap
+	// and holds all memory below it. The adapter's first call to a worker comes
+	// before that: this line uses a map with an expression in it, for the buffer.
+	w("    set $warm $pd_method;\n")
 	// stub_status only here: this server listens on a Unix socket, never on a port.
 	w("    location = /set { js_content d.ctl; }\n    location = /inflight { js_content d.inflight; }\n    location = /zones { js_content d.zones; }\n    location = /full { js_content d.full; }\n    location = /reap { js_content d.reap; }\n    location = /stub { stub_status; }\n  }\n")
 	var httpL, httpsL, edgeL *listenSpec
