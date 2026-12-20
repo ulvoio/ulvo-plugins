@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/proxy-nginx ./prox
 
 # The project's own image. Only the nginx binary, the njs module and the
 # libraries they load leave this stage.
-FROM nginx@sha256:b179244a74b5b647730df8d34d15de47fc5bcdc670b698b7a4f5599b0fcff5dc AS upstream
+FROM nginx@sha256:3508df23153424cf64ca32ea1a575548c3a3d0a5e4c9172f4f08f7226f548f13 AS upstream
 RUN set -eu; mkdir /out; \
     for f in /usr/sbin/nginx /usr/lib/nginx/modules/ngx_http_js_module.so; do \
       cp --parents -L "$f" /out; \
