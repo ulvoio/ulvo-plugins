@@ -2,6 +2,6 @@
 # variant: FROM haproxy:<version>-alpine). The daily watch moves version and
 # digest together; the digest is that of the image index of that tag.
 # binary= is the proxy program inside the plugin image (tools/test-image.sh).
-version=3.4.9
-digest=sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642
+version=3.4.10
+digest=sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
 binary=/usr/local/sbin/haproxy
