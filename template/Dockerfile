@@ -1,12 +1,12 @@
 # Build context: this directory, with the go.mod of your plugin. The "go" line
 # of that go.mod must not be newer than the builder image (this template:
-# go 1.26.11), or the build stops: the image does not download toolchains.
+# go 1.26.12), or the build stops: the image does not download toolchains.
 #
 # Builder pinned by exact version and digest (the digest of the multi-platform
-# index of golang:1.26.11, read from the registry on 2026-11-29). Update both
+# index of golang:1.26.12, read from the registry on 2027-01-02). Update both
 # together when you move to a newer Go: an old patch release carries the
 # standard library's known vulnerabilities into your binary.
-FROM golang:1.26.11@sha256:6e59e17a20f13c102e49d82dffab66d41cffe6c266b225d82794328aea859ab5 AS build
+FROM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum* ./

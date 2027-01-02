@@ -1,11 +1,11 @@
 # The official cloudflared image this plugin is built from (FROM
 # cloudflare/cloudflared:<version>). cloudflared is Apache-2.0. The digest is
 # that of the image index of the tag; platform_amd64 and platform_arm64 are
-# the manifests of each architecture, read from the registry on 2026-12-03.
+# the manifests of each architecture, read from the registry on 2027-01-02.
 # binary= is the program inside the plugin image. The daily watch moves
 # version and digest together.
-version=2026.11.2
-digest=sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
-platform_amd64=sha256:a402a90577df31aa392dbce73d056ece0fe9083642eeefff28a5a94656e9e4a2
-platform_arm64=sha256:e7aa886b80a70c505d9b1ef4477f9402ef61d832eb89c1c094c2c5e719935f57
+version=2026.12.2
+digest=sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+platform_amd64=sha256:dc11db6ef602e6817b15649c3273ed7f468119fbe90d2879bcac2d2b5b52cf8a
+platform_arm64=sha256:e159df716ebed6bb27ebd57165c16744c034756bd1b28fff63390367bc9197a3
 binary=/usr/local/bin/cloudflared

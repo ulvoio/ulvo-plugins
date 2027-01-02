@@ -40,7 +40,7 @@ one. Plugins and SDK are versioned together for now.
 
    ```text
    go mod init example.com/my-plugin
-   go mod edit -go=1.26.0     # not newer than the Dockerfile's Go image (1.26.11)
+   go mod edit -go=1.26.0     # not newer than the Dockerfile's Go image (1.26.12)
    go mod edit -require=github.com/ulvoio/ulvo-plugins@v0.0.0 \
                -replace=github.com/ulvoio/ulvo-plugins=/path/to/ulvo-plugins
    go mod tidy

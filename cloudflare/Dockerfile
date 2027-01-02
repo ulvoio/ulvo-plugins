@@ -4,7 +4,7 @@
 # Both base images are pinned by digest; cloudflare/UPSTREAM names the
 # cloudflared one (the official image, a static binary: no libraries).
 
-FROM golang:1.26.11@sha256:6e59e17a20f13c102e49d82dffab66d41cffe6c266b225d82794328aea859ab5 AS build
+FROM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -13,7 +13,7 @@ COPY internal ./internal
 COPY cloudflare/cmd ./cloudflare/cmd
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cloudflare ./cloudflare/cmd/cloudflare
 
-FROM cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6 AS upstream
+FROM cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4 AS upstream
 
 # The image is scratch: the adapter, cloudflared, the CA bundle the adapter
 # and cloudflared check Cloudflare's certificates with (the golang image's own
