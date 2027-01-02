@@ -2,5 +2,5 @@
 # watch moves version and digest together; the digest is that of the image index.
 # binary= is the proxy program inside the plugin image (tools/test-image.sh).
 version=1.30.9
-digest=sha256:b179244a74b5b647730df8d34d15de47fc5bcdc670b698b7a4f5599b0fcff5dc
+digest=sha256:3508df23153424cf64ca32ea1a575548c3a3d0a5e4c9172f4f08f7226f548f13
 binary=/usr/sbin/nginx
